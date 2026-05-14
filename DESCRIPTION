@@ -24,8 +24,11 @@ Authors@R: c(
       role = c("aut")
     )
   )
-Description: Calculate the optimal vertex partition of a graph using the persistence as objective function.
-  These subroutines have been used in Avellone et al. <doi:10.1007/s10288-023-00559-z>.
+Description: Calculate the optimal vertex partition of a graph using the 
+    persistence as objective function.
+    These subroutines have been used in Avellone et al. 
+    <doi:10.1007/s10288-023-00559-z> and Avellone et al. 
+    <doi:10.1016/j.ins.2025.123032>.
 License: GPL (>= 2)
 Encoding: UTF-8
 LazyData: true
