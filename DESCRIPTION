@@ -1,7 +1,7 @@
 Package: persistence
 Type: Package
 Title: Optimal Graph Partition using the Persistence
-Version: 1.0.0
+Version: 2.0.0
 Authors@R: c(
   person(
       "Alessandro", "Avellone",
@@ -31,9 +31,10 @@ Description: Calculate the optimal vertex partition of a graph using the
     <doi:10.1016/j.ins.2025.123032>.
 License: GPL (>= 2)
 Encoding: UTF-8
-LazyData: true
 SystemRequirements: C++20
-Suggests: igraph
+Suggests: igraph,
+    testthat (>= 3.0.0)
+Config/testthat/edition: 3
 Roxygen: list(markdown = TRUE)
 NeedsCompilation: yes
 Collate: 

@@ -13,20 +13,26 @@ cluster_milano(x, ...)
   edge_list,
   weights = NULL,
   membership = NULL,
-  H0 = TRUE,
+  H0 = 0,
   seed = NULL,
+  n_restarts = 1L,
   tol = NULL,
   max_level = 0L,
+  num_threads = 1L,
+  collect_stats = FALSE,
   ...
 )
 
 \method{cluster_milano}{igraph}(
   x,
   membership = NULL,
-  H0 = TRUE,
+  H0 = 0,
   seed = NULL,
+  n_restarts = 1L,
   tol = NULL,
   max_level = 0L,
+  num_threads = 1L,
+  collect_stats = FALSE,
   ...
 )
 }
@@ -44,25 +50,62 @@ OR an object of class \code{igraph}.}
 \item{membership}{Integer vector representing the starting partition: \code{x_i = k} if \code{i in C_k}.
 If \code{NULL}, each vertex starts in its own cluster.}
 
-\item{H0}{Logical value. Default is \code{TRUE}.
-If \code{TRUE}, returns the null-adjusted persistence.
-If \code{FALSE}, returns the persistence probability.}
+\item{H0}{Selects the quality measure. If \code{NULL}, the persistence
+probability is used. If \code{0} (default), the null-adjusted
+persistence (NAP). If a value in \eqn{(0, 1]}, the
+scaled null-adjusted persistence (Scaled-NAP,
+\eqn{sNAP_{\alpha}}), with scaling exponent \eqn{\alpha}
+equal to \code{H0}.}
 
-\item{seed}{Non-negative integer seed for the random number generator.
-If \code{NULL}, an internal default is used.}
+\item{seed}{Two forms are accepted. A single non-negative integer is
+the \emph{master seed}: if \code{NULL} or \code{0} a random
+master is generated (and reported in the result); if
+positive, the run is fully reproducible — the seeds of the
+individual restarts are derived deterministically from the
+master in C++ (SplitMix64 mixing, identical to the
+command-line tool). Alternatively, a digit string (e.g. the
+\code{seed_winning} field of a previous result) is an
+\emph{exact 64-bit seed} used as-is, with no derivation: it
+reproduces that single restart and requires
+\code{n_restarts = 1}.}
+
+\item{n_restarts}{Positive integer: number of independent restarts (default
+\code{1}). The best partition across restarts is returned;
+\code{winning_restart} in the result tells which one won.}
 
 \item{tol}{Optional numeric tolerance for the stopping criterion.
 If \code{NULL} (default), an adaptive threshold is calculated dynamically in C++.}
 
 \item{max_level}{Optional integer representing the maximum number of aggregation levels.
 If \code{0} (default) or \code{NULL}, the algorithm runs until convergence.}
+
+\item{num_threads}{Number of threads for the move-node phase. \code{1} (default)
+runs the deterministic sequential mode; values greater than 1
+enable the lock-free parallel mode (Hogwild!), which is NOT
+deterministic even for a fixed seed.}
+
+\item{collect_stats}{Logical. If \code{TRUE}, the per-cluster scores are
+computed and returned in \code{clusters_value}. Default \code{FALSE}.}
 }
 \value{
-A list with three elements:
+A list with five elements:
 \describe{
 \item{membership}{The optimal vertex partition.}
 \item{score}{The measure value of the optimal partition.}
-\item{seed}{The seed used to generate random numbers.}
+\item{clusters_value}{Numeric vector with the score of each cluster,
+or \code{NULL} unless \code{collect_stats = TRUE}.}
+\item{iterations}{Integer vector: number of move-node sweeps performed
+at each coarsening level.}
+\item{seed}{The master seed actually used (numeric). Re-running with
+\code{seed} set to this value and the same \code{n_restarts}
+reproduces the result exactly. \code{NA} when the run was launched
+with an exact 64-bit seed string (no master exists in that case).}
+\item{winning_restart}{1-based index of the restart that produced the
+returned partition.}
+\item{seed_winning}{Character string: the exact 64-bit seed used by the
+winning restart (returned as a string because R doubles are exact
+only up to 2^53). Pass it back as \code{seed} to reproduce that
+single winning run directly.}
 }
 }
 \description{

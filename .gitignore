@@ -5,3 +5,9 @@
 .DS_Store
 .quarto
 .positai
+
+# Compiled objects / shared libs (rebuilt on install)
+*.o
+*.so
+*.dll
+*.a

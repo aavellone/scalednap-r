@@ -12,8 +12,10 @@
 #'            \code{weights}, \code{cluster}, \code{H0}).
 #'
 #' @return Numeric scalar: the persistence probability when \code{H0 = NULL},
-#'         the null-adjusted persistence when \code{H0 = 0},
-#'         or the null-adjusted persistence density when \code{H0} is in \eqn{(0, 1]}.
+#'         the null-adjusted persistence (NAP) when \code{H0 = 0},
+#'         or the scaled null-adjusted persistence (Scaled-NAP,
+#'         \eqn{sNAP_{\alpha}}, with \eqn{\alpha} = \code{H0}) when \code{H0}
+#'         is in \eqn{(0, 1]}.
 #'
 #' @examples
 #' library(persistence)
@@ -41,7 +43,12 @@ local_persistence <- function(x, ...) {
 #' @param edge_list  Integer matrix with two columns representing the graph edge list.
 #' @param weights    Numeric vector of edge weights. If \code{NULL}, all weights default to 1.
 #' @param cluster    Binary incidence vector of the cluster: \code{x_i = 1} if \code{i in C}, 0 otherwise.
-#' @param H0         Optional numeric value in \eqn{[0, 1]}, or \code{NULL}. Default is \code{0}.
+#' @param H0         Selects the quality measure. If \code{NULL}, the persistence
+#'                   probability is used. If \code{0} (default), the null-adjusted
+#'                   persistence (NAP). If a value in \eqn{(0, 1]}, the
+#'                   scaled null-adjusted persistence (Scaled-NAP,
+#'                   \eqn{sNAP_{\alpha}}), with scaling exponent \eqn{\alpha}
+#'                   equal to \code{H0}.
 #' @export
 local_persistence.default <- function(x, edge_list, weights = NULL, cluster, H0 = 0, ...) {
   vertex <- x
@@ -62,12 +69,13 @@ local_persistence.default <- function(x, edge_list, weights = NULL, cluster, H0 
 
   # --- Validate H0 ------------------------------------------------------------
   if (!is.null(H0)) {
-    if (!is.numeric(H0) || length(H0) != 1L) {
+    if (!is.numeric(H0) || length(H0) != 1L || is.na(H0)) {
       stop("H0 must be a single numeric value between 0 and 1, or NULL.")
     }
     if (H0 < 0 || H0 > 1) {
       stop("H0 must be between 0 and 1.")
     }
+    H0 <- as.numeric(H0)
   }
 
   # --- Validate Cluster -------------------------------------------------------
@@ -103,6 +111,9 @@ local_persistence.default <- function(x, edge_list, weights = NULL, cluster, H0 
     }
     if (!is.numeric(weights)) {
       weights <- as.numeric(weights)
+    }
+    if (any(!is.finite(weights)) || any(weights <= 0)) {
+      stop("weights must be positive finite values.")
     }
   }
 

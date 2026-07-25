@@ -45,7 +45,12 @@ global_persistence <- function(x, ...) {
 #' @param edge_list  Integer matrix with two columns representing the graph edge list.
 #' @param weights    Numeric vector of edge weights. If \code{NULL}, all weights default to 1.
 #' @param membership Integer vector of vertex cluster assignments: \code{x_i = k} if \code{i in C_k}.
-#' @param H0         Optional numeric value in \eqn{[0, 1]}, or \code{NULL}. Default is \code{0}.
+#' @param H0         Selects the quality measure. If \code{NULL}, the persistence
+#'                   probability is used. If \code{0} (default), the null-adjusted
+#'                   persistence (NAP). If a value in \eqn{(0, 1]}, the
+#'                   scaled null-adjusted persistence (Scaled-NAP,
+#'                   \eqn{sNAP_{\alpha}}), with scaling exponent \eqn{\alpha}
+#'                   equal to \code{H0}.
 #' @export
 global_persistence.default <- function(x, edge_list, weights = NULL, membership, H0 = 0, ...) {
   vertex <- x
@@ -66,12 +71,13 @@ global_persistence.default <- function(x, edge_list, weights = NULL, membership,
 
   # --- Validate H0 ------------------------------------------------------------
   if (!is.null(H0)) {
-    if (!is.numeric(H0) || length(H0) != 1L) {
+    if (!is.numeric(H0) || length(H0) != 1L || is.na(H0)) {
       stop("H0 must be a single numeric value between 0 and 1, or NULL.")
     }
     if (H0 < 0 || H0 > 1) {
       stop("H0 must be between 0 and 1.")
     }
+    H0 <- as.numeric(H0)
   }
 
   # --- Coercions (Zero-Copy) --------------------------------------------------
@@ -94,10 +100,17 @@ global_persistence.default <- function(x, edge_list, weights = NULL, membership,
     if (!is.numeric(weights)) {
       weights <- as.numeric(weights)
     }
+    if (any(!is.finite(weights)) || any(weights <= 0)) {
+      stop("weights must be positive finite values.")
+    }
   }
 
   if (length(membership) != length(vertex)) {
     stop("membership and vertex must agree on length.")
+  }
+  if (!is.numeric(membership) || any(is.na(membership)) ||
+      any(membership < 1) || any(membership != round(membership))) {
+    stop("membership must contain positive integer cluster labels (>= 1).")
   }
   if (!is.integer(membership)) {
     membership <- as.integer(membership)

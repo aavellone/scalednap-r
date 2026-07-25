@@ -25,7 +25,12 @@ OR an object of class \code{igraph}.}
 
 \item{membership}{Integer vector of vertex cluster assignments: \code{x_i = k} if \code{i in C_k}.}
 
-\item{H0}{Optional numeric value in \eqn{[0, 1]}, or \code{NULL}. Default is \code{0}.}
+\item{H0}{Selects the quality measure. If \code{NULL}, the persistence
+probability is used. If \code{0} (default), the null-adjusted
+persistence (NAP). If a value in \eqn{(0, 1]}, the
+scaled null-adjusted persistence (Scaled-NAP,
+\eqn{sNAP_{\alpha}}), with scaling exponent \eqn{\alpha}
+equal to \code{H0}.}
 }
 \value{
 A list with two elements:

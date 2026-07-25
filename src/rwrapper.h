@@ -105,7 +105,7 @@ SEXP getListElement(SEXP list, const char* str);
 // ***********************************************
 
 extern "C" {
-    SEXP cluster_milano(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
+    SEXP cluster_milano(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
     SEXP global_persistence(SEXP, SEXP, SEXP, SEXP, SEXP);
     SEXP local_persistence(SEXP, SEXP, SEXP, SEXP, SEXP);
 }

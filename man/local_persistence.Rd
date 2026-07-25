@@ -25,12 +25,19 @@ OR an object of class \code{igraph}.}
 
 \item{cluster}{Binary incidence vector of the cluster: \code{x_i = 1} if \code{i in C}, 0 otherwise.}
 
-\item{H0}{Optional numeric value in \eqn{[0, 1]}, or \code{NULL}. Default is \code{0}.}
+\item{H0}{Selects the quality measure. If \code{NULL}, the persistence
+probability is used. If \code{0} (default), the null-adjusted
+persistence (NAP). If a value in \eqn{(0, 1]}, the
+scaled null-adjusted persistence (Scaled-NAP,
+\eqn{sNAP_{\alpha}}), with scaling exponent \eqn{\alpha}
+equal to \code{H0}.}
 }
 \value{
 Numeric scalar: the persistence probability when \code{H0 = NULL},
-the null-adjusted persistence when \code{H0 = 0},
-or the null-adjusted persistence density when \code{H0} is in \eqn{(0, 1]}.
+the null-adjusted persistence (NAP) when \code{H0 = 0},
+or the scaled null-adjusted persistence (Scaled-NAP,
+\eqn{sNAP_{\alpha}}, with \eqn{\alpha} = \code{H0}) when \code{H0}
+is in \eqn{(0, 1]}.
 }
 \description{
 Given the incidence vector of a vertex subset, calculates either the
