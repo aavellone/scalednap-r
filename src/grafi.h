@@ -163,11 +163,11 @@ namespace Milano {
             const Edge* first = edges_.data() + offsets_[v1];
             const Edge* last  = edges_.data() + offsets_[v1 + 1];
             
-            // Binary search on dst field.
-            const Edge* it = std::lower_bound(first, last, v2,
-                                              [](const Edge& e, std::uint64_t dst) { return e.dst < dst; });
-            
-            if (it != last && it->dst == v2) return it;
+            // Binary search on the dst field (C++20 ranges + projection).
+            const std::span<const Edge> row(first, last);
+            auto it = std::ranges::lower_bound(row, v2, {}, &Edge::dst);
+
+            if (it != row.end() && it->dst == v2) return std::to_address(it);
             return nullptr;
         }
         
@@ -250,8 +250,7 @@ namespace Milano {
             for (std::uint64_t v = 0; v < num_vertices; ++v) {
                 Edge* row_begin = edges_.data() + offsets_[v];
                 Edge* row_end   = edges_.data() + offsets_[v + 1];
-                std::sort(row_begin, row_end,
-                          [](const Edge& a, const Edge& b) { return a.dst < b.dst; });
+                std::ranges::sort(std::span(row_begin, row_end), {}, &Edge::dst);
                 for (Edge* it = row_begin; it + 1 < row_end; ++it) {
                     if (it->dst == (it + 1)->dst) {
                         throw MyException(
