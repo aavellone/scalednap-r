@@ -431,17 +431,16 @@ template <IsCommunityMeasure MeasureType>
             measure.update(u, old_com, chosen_com,
                            degree_u, wt_old, wt_new, self_loop_u, 0.0);
             
-            /// Update the node→community lookup.
+            /// Update the node→community lookup. node2com is the SINGLE source
+            /// of truth during construction; `partition` is NOT maintained here.
+            /// It is rebuilt from node2com in one O(N) pass after the loop (see
+            /// below). This removes the O(|old_com|) cost of erasing u from a
+            /// vector — up to O(N^2) overall when a community grows large during
+            /// construction — and is bit-for-bit equivalent for the downstream
+            /// consumer: the only difference is the intra-community node order,
+            /// which milano_communities never observes (it rebuilds node2com
+            /// from P0 order-independently and iterates nodes via RndShuffle).
             node2com[u] = chosen_com;
-            
-            /// Move u from its old community to the new one.
-            /// NOTE: old_com may NOT be a pure singleton anymore: nodes
-            /// visited earlier may have joined u's community. Clearing the
-            /// whole community would silently drop those members from the
-            /// partition (they would survive only in node2com), producing
-            /// an inconsistent P0. Remove ONLY u (C++20 std::erase).
-            std::erase(partition[old_com], u);
-            partition[chosen_com].push_back(u);
         }
         
         // ---------------------------------------------------------------------
@@ -454,15 +453,25 @@ template <IsCommunityMeasure MeasureType>
     }
     
     // -------------------------------------------------------------------------
-    // Final compaction: removes the empty communities (abandoned singletons)
-    // and returns the resulting partition.
+    // Rebuild the partition from node2com in a single O(N) pass, then compact.
+    // `partition` still holds the initial singletons (it was passed to
+    // start_level and left untouched inside the loop): we reuse its storage.
+    // Bucketing by node2com[u] and compacting in ascending community-id order
+    // yields the SAME communities in the SAME order as the previous incremental
+    // version — only the intra-community node order differs (irrelevant, see
+    // the note in Step 5).
     // -------------------------------------------------------------------------
+    for (auto& com : partition)
+        com.clear();
+    for (std::uint64_t u = 0; u < num_nodes; ++u)
+        partition[node2com[u]].push_back(u);
+
     Partition result;
     result.reserve(num_nodes);
     for (auto& com : partition)
         if (!com.empty())
             result.push_back(std::move(com));
-    
+
     return result;
 }
 
