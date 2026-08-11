@@ -523,6 +523,90 @@ inline MoveNodeResult moveNode(
 }
 
 // =========================================================================
+// split_disconnected — connectivity-repair post-processing
+// =========================================================================
+
+/**
+ * @brief Splits every internally-disconnected community into its connected
+ *        components (connectivity repair of the final partition).
+ *
+ * @details
+ * After the multi-level coarsening, a returned community may be internally
+ * disconnected: a super-node fuses vertices that are no longer joined by any
+ * path inside the community. This is the well-known Louvain-style artifact and
+ * it is independent of @f$\alpha@f$. This pass rewrites each such community as
+ * the connected components of the subgraph it induces on @p G.
+ *
+ * The traversal is an iterative DFS restricted to intra-community edges: a
+ * `node2com` label array turns the "same community?" membership test into O(1),
+ * so no induced subgraph is ever materialised. Every vertex is discovered once
+ * and every arc is scanned once from each endpoint, hence the total cost is
+ * @f$O(n+m)@f$ (one linear pass, of the same order as a single MoveNode sweep)
+ * with @f$O(n)@f$ auxiliary memory.
+ *
+ * Correctness note: for @f$\alpha\in[0,1]@f$ splitting a disconnected community
+ * never decreases @f$\sum_c \sNAP_\alpha(c)@f$ (fusing two internally
+ * disconnected parts is non-improving, cf. the merging proposition with
+ * @f$w_{\text{between}}=0@f$), so this step can only keep or raise the score.
+ *
+ * @param G          Input graph (original-node domain; not modified).
+ * @param partition  Partition to repair (each inner vector lists original node
+ *                   IDs). Assumed to be a valid partition of a subset of
+ *                   @c [0, G.Size()).
+ * @return Partition Repaired partition: already-connected communities are kept
+ *                   as single blocks, disconnected ones are replaced by their
+ *                   components (the components of a community appear
+ *                   consecutively, in first-seen order).
+ */
+inline Partition split_disconnected(const Graph& G, const Partition& partition) {
+    const std::uint64_t n = G.Size();
+
+    // node2com[u] = index of the community that owns u; NO_COM = unassigned
+    // (defensive: keeps the intra-community membership test robust even if the
+    // input does not cover every vertex).
+    constexpr std::uint64_t NO_COM = std::numeric_limits<std::uint64_t>::max();
+    std::vector<std::uint64_t> node2com(n, NO_COM);
+    for (std::uint64_t c = 0; c < partition.size(); ++c)
+        for (std::uint64_t u : partition[c])
+            if (u < n) node2com[u] = c;
+
+    Partition result;
+    result.reserve(partition.size());
+
+    std::vector<char> visited(n, 0);
+    std::vector<std::uint64_t> stack;   // Explicit DFS stack (no recursion).
+
+    for (const auto& community : partition) {
+        // Each still-unvisited node of this community seeds one connected
+        // component of the subgraph it induces on G.
+        for (std::uint64_t seed : community) {
+            if (seed >= n || visited[seed]) continue;
+
+            const std::uint64_t com_id = node2com[seed];
+            std::vector<std::uint64_t> component;
+
+            stack.push_back(seed);
+            visited[seed] = 1;
+            while (!stack.empty()) {
+                std::uint64_t u = stack.back();
+                stack.pop_back();
+                component.push_back(u);
+                for (const auto& [v, w] : G.EdgesOf(u)) {
+                    (void)w;
+                    // Follow intra-community edges only.
+                    if (!visited[v] && node2com[v] == com_id) {
+                        visited[v] = 1;
+                        stack.push_back(v);
+                    }
+                }
+            }
+            result.push_back(std::move(component));
+        }
+    }
+    return result;
+}
+
+// =========================================================================
 // milano_communities — single seed
 // =========================================================================
 
@@ -715,7 +799,14 @@ inline MilanoResult milano_communities(
         iterations_history.push_back(level_result.while_iterations);
         improvement = level_result.improvement;
     }
-    
+
+    // Connectivity repair: split any internally-disconnected community into its
+    // connected components. O(n+m); for alpha in [0,1] this never lowers the
+    // total sNAP score (see split_disconnected). This realises the
+    // "Verify the connectivity of C" step of the algorithm description, which
+    // the coarsening loop alone does not guarantee.
+    partition = split_disconnected(G, partition);
+
     // Compute the final per-community scores if requested.
     std::vector<double> final_cluster_scores;
     if (collect_stats) {
