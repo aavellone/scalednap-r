@@ -15,9 +15,16 @@ algorithm name), 'et'/'al' are the Latin abbreviation "et al.", and
 
 ## Test environments
 
-* local: macOS, R 4.6.0 (0 errors | 0 warnings | 1 note = new submission)
-* TODO before submitting: win-builder (release + devel) and R-hub
-  (`rhub::rhub_check()`), then paste their results here.
+* local: macOS, R 4.6.0
+* win-builder: R-devel (Windows Server 2022, GCC 14.3)
+* GitHub Actions (r-lib/actions/check-standard):
+    - macOS, R release
+    - Windows, R release (Rtools44)
+    - Ubuntu, R devel / release / oldrel-1
+
+All of the above produced 0 errors and 0 warnings. The only NOTE is the
+"new submission" note (together with the false-positive misspelled words
+noted above); it does not appear on the platforms that lack a spell checker.
 
 ## Compilation
 
