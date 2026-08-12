@@ -13,34 +13,34 @@ knitr::opts_chunk$set(
 )
 ```
 
-# persistence
+# scalednap
 
 <!-- badges: start -->
 <!-- badges: end -->
 
-The goal of persistence is to ...
+The goal of scalednap is to ...
 
 ## Installation
 
-You can install the stable version of **persistence** from [CRAN](https://CRAN.R-project.org) with:
+You can install the stable version of **scalednap** from [CRAN](https://CRAN.R-project.org) with:
 
 ``` r
-install.packages("persistence")
+install.packages("scalednap")
 ```
 
 If you want to try the latest development version with the newest updates, you can install it from [CRAN](https://CRAN.R-project.org) using:
 
 ``` r
 # install.packages("pak")
-pak::pak("aavellone/persistenceR")
+pak::pak("aavellone/scalednap-r")
 ```
 
 ## Example
 
-This is a basic example which shows you how to solve a common problem using **persistence**:
+This is a basic example which shows you how to solve a common problem using **scalednap**:
 
 ```{r example}
-library(persistence)
+library(scalednap)
 
 # --- EXAMPLE 1: Standard input (vectors and matrices) ---
 edg <- c(1, 2, 1, 3, 1, 4, 2, 3, 3, 4, 4, 5, 5, 6, 5, 7, 6, 7)

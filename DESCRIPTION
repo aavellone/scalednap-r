@@ -1,7 +1,7 @@
-Package: persistence
+Package: scalednap
 Type: Package
 Title: Optimal Graph Partition using the Persistence
-Version: 2.0.0
+Version: 1.0.0
 Authors@R: c(
   person(
       "Alessandro", "Avellone",
@@ -37,8 +37,8 @@ Suggests: igraph,
 Config/testthat/edition: 3
 Roxygen: list(markdown = TRUE)
 NeedsCompilation: yes
-Collate: 
-    'persistence-exports.R'
+Collate:
+    'scalednap-exports.R'
     'cluster_milano.R'
     'global_persistence.R'
     'local_persistence.R'

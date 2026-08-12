@@ -18,7 +18,7 @@
 #'         is in \eqn{(0, 1]}.
 #'
 #' @examples
-#' library(persistence)
+#' library(scalednap)
 #'
 #' # --- EXAMPLE 1: Standard input (vectors and matrices) ---
 #' edg <- c(1, 2, 1, 3, 1, 4, 2, 3, 3, 4, 4, 5, 5, 6, 5, 7, 6, 7)

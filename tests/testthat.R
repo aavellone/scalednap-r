@@ -1,4 +1,4 @@
 library(testthat)
-library(persistence)
+library(scalednap)
 
 test_check("persistence")
