@@ -8,6 +8,11 @@
 
 This is a new submission.
 
+The "possibly misspelled words" flagged in the DESCRIPTION are not
+misspellings: 'Avellone' and 'Milano' are proper nouns (an author and the
+algorithm name), 'et'/'al' are the Latin abbreviation "et al.", and
+'modularity' is a standard technical term in network science.
+
 ## Test environments
 
 * local: macOS, R 4.6.0 (0 errors | 0 warnings | 1 note = new submission)
