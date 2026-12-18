@@ -25,9 +25,9 @@
  * Requires C++20 for: `std::atomic`, `std::thread`, `std::span`,
  * concepts (`IsCommunityMeasure`).
  *
- * @note The header still includes `<barrier>`, but `std::barrier` is no longer
- *       used anywhere in this file (a relic of a removed parallel-colouring
- *       scheme); the include is kept only to avoid touching the code.
+ * @note The library features missing from the macOS SDKs in use on CRAN
+ *       (`<format>`, `<source_location>`, `<ranges>`, most of `<concepts>`,
+ *       `std::atomic_ref`, `fetch_add` on `std::atomic<double>`) are not used.
  *
  * ### Thread safety
  * - With `num_threads == 1`: no requirement on the measure (`WeightType = double`).
@@ -64,10 +64,9 @@
 #include <vector>
 #include <numeric>
 #include <algorithm>
-#include <concepts>
 #include <thread>
 #include <functional>
-#include <barrier>
+#include <atomic>
 #include <span>
 #include <limits>
 #include "grafi.h"

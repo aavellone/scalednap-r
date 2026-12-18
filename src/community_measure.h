@@ -51,7 +51,6 @@
 #include <iomanip>
 #include <sstream>
 #include <algorithm>
-#include <concepts>
 #include <stdexcept>
 #include <atomic>
 #include <type_traits>
@@ -118,14 +117,19 @@ namespace Milano {
     
     /**
      * @brief Adds @p amount to a weight accumulator, atomically (relaxed) iff AtomicDouble.
-     * @tparam T Either @c double (direct @c +=) or @c AtomicDouble (relaxed @c fetch_add).
+     * @tparam T Either @c double (direct @c +=) or @c AtomicDouble (relaxed atomic addition).
      * @param x Accumulator to update in place.
      * @param amount Quantity to add (may be negative).
+     * @details The atomic addition is the compare-and-exchange loop to which
+     *          compilers translate @c fetch_add on a @c double. It is written out
+     *          because the macOS standard libraries in use on CRAN do not provide
+     *          that member for floating-point types.
      */
     template <typename T>
     inline void relaxed_add(T& x, double amount) noexcept {
         if constexpr (std::is_same_v<T, AtomicDouble>) {
-            x.val.fetch_add(amount, std::memory_order_relaxed);
+            double old = x.val.load(std::memory_order_relaxed);
+            while (!x.val.compare_exchange_weak(old, old + amount, std::memory_order_relaxed)) {}
         } else {
             x += amount;
         }
@@ -242,13 +246,13 @@ namespace Milano {
                                           std::uint64_t u, std::uint64_t old_com, std::uint64_t new_com,
                                           double degree_u, double wt_old, double wt_new, double self_loop_u, double gain)
     {
-        { T::is_parallel_safe }                                                                 -> std::convertible_to<bool>;
-        { measure.init_graph(G) }                                                               -> std::same_as<void>;
-        { measure.start_level(ctx, partition) }                                                 -> std::same_as<void>;
-        { measure.localScore(G, com) }                                                          -> std::convertible_to<double>;
-        { measure.globalScore(G, partition) }                                                   -> std::convertible_to<double>;
-        { measure.evaluate_move(u, old_com, new_com, degree_u, wt_old, wt_new, self_loop_u) }   -> std::convertible_to<double>;
-        { measure.update(u, old_com, new_com, degree_u, wt_old, wt_new, self_loop_u, gain) }    -> std::same_as<void>;
+        { T::is_parallel_safe }                                                                 -> core::ConvertibleTo<bool>;
+        { measure.init_graph(G) }                                                               -> core::SameAs<void>;
+        { measure.start_level(ctx, partition) }                                                 -> core::SameAs<void>;
+        { measure.localScore(G, com) }                                                          -> core::ConvertibleTo<double>;
+        { measure.globalScore(G, partition) }                                                   -> core::ConvertibleTo<double>;
+        { measure.evaluate_move(u, old_com, new_com, degree_u, wt_old, wt_new, self_loop_u) }   -> core::ConvertibleTo<double>;
+        { measure.update(u, old_com, new_com, degree_u, wt_old, wt_new, self_loop_u, gain) }    -> core::SameAs<void>;
     };
 
     /**
@@ -270,8 +274,8 @@ namespace Milano {
     concept HasMoveSource = requires(const T& measure, const typename T::MoveSource& src,
                                      std::uint64_t com, double degree_u, double wt, double self_loop_u)
     {
-        { measure.move_source(com, degree_u, wt, self_loop_u) }             -> std::same_as<typename T::MoveSource>;
-        { measure.evaluate_move_from(src, com, degree_u, wt, self_loop_u) } -> std::convertible_to<double>;
+        { measure.move_source(com, degree_u, wt, self_loop_u) }             -> core::SameAs<typename T::MoveSource>;
+        { measure.evaluate_move_from(src, com, degree_u, wt, self_loop_u) } -> core::ConvertibleTo<double>;
     };
 
     namespace detail {

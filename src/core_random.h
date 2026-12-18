@@ -19,9 +19,9 @@
 // =============================================================================
 #include <cstdint>
 #include <cstddef>
-#include <ranges>
 #include <random>
 #include <chrono>
+#include <utility>
 #if defined(_MSC_VER) && !defined(__clang__)
 #  include <intrin.h>   // __umulh
 #endif
@@ -99,16 +99,15 @@ public:
         return lo + NextBelow(hi - lo + 1);
     }
 
-    /// In-place Fisher–Yates shuffle of any random-access range.
-    void Shuffle(std::ranges::random_access_range auto&& r) noexcept {
-        const std::size_t n = std::ranges::size(r);
-        const auto first = std::ranges::begin(r);
-        for (std::size_t i = n; i > 1; --i) {
-            using Diff = std::ranges::range_difference_t<decltype(r)>;
+    /// In-place Fisher–Yates shuffle of a vector, or of any container with
+    /// size() and operator[].
+    template <class Container>
+    void Shuffle(Container& r) noexcept {
+        for (std::size_t i = r.size(); i > 1; --i) {
             const std::size_t j =
                 static_cast<std::size_t>(NextBelow(static_cast<std::uint64_t>(i)));
-            std::ranges::iter_swap(first + static_cast<Diff>(i - 1),
-                                   first + static_cast<Diff>(j));
+            using std::swap;
+            swap(r[i - 1], r[j]);
         }
     }
 

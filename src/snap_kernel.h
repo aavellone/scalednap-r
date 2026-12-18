@@ -71,7 +71,7 @@ public:
             size = (S < static_cast<double>(kMaxSize - 1))
                  ? static_cast<std::size_t>(std::floor(S)) + 1 : kMaxSize;
         if (size == tab_.size() && inv_S == inv_S_ && alpha == alpha_) return;
-        tab_.assign(size, std::numeric_limits<double>::quiet_NaN());
+        tab_.assign(size, Slot(std::numeric_limits<double>::quiet_NaN()));
         limit_ = static_cast<double>(size);
         inv_S_ = inv_S;
         alpha_ = alpha;
@@ -82,7 +82,7 @@ public:
         if (s_tot >= 0.0 && s_tot < limit_) {
             const auto i = static_cast<std::size_t>(s_tot);
             if (static_cast<double>(i) == s_tot) {
-                std::atomic_ref<double> slot(tab_[i]);
+                std::atomic<double>& slot = tab_[i].value;
                 double d = slot.load(std::memory_order_relaxed);
                 if (d != d) {
                     d = core::pow(s_tot * inv_S, alpha);
@@ -95,9 +95,22 @@ public:
     }
 
 private:
-    static_assert(std::atomic_ref<double>::is_always_lock_free,
+    static_assert(std::atomic<double>::is_always_lock_free,
                   "DensityTable needs lock-free atomic doubles");
-    mutable std::vector<double> tab_;
+    /// An atomic double that can be an element of a vector: copying it copies
+    /// its value. (std::atomic_ref on a vector of doubles would do the same, but
+    /// the macOS standard libraries in use on CRAN do not provide it.)
+    struct Slot {
+        std::atomic<double> value;
+        explicit Slot(double v) noexcept : value(v) {}
+        Slot(const Slot& o) noexcept : value(o.value.load(std::memory_order_relaxed)) {}
+        Slot& operator=(const Slot& o) noexcept {
+            value.store(o.value.load(std::memory_order_relaxed), std::memory_order_relaxed);
+            return *this;
+        }
+    };
+    static_assert(sizeof(Slot) == sizeof(double));
+    mutable std::vector<Slot> tab_;
     double limit_ = 0.0;   ///< tab_.size() as a double.
     double inv_S_ = std::numeric_limits<double>::quiet_NaN();
     double alpha_ = std::numeric_limits<double>::quiet_NaN();

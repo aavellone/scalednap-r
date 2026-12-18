@@ -34,6 +34,8 @@
 * The documentation gives the formulas of the three measures, and states that
   the value of an empty cluster is 0.
 * Lower memory use on large graphs.
+* The package no longer needs the parts of the C++20 standard library missing
+  from older macOS SDKs, with which version 1.0.0 did not compile.
 
 # scalednap 1.0.0
 

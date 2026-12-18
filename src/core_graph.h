@@ -56,8 +56,7 @@
 #include <limits>
 #include <utility>
 #include <iterator>
-#include <ranges>
-#include <concepts>
+#include <type_traits>
 #include <functional>
 #include <stdexcept>
 #include <algorithm>
@@ -169,8 +168,26 @@ private:
     std::size_t          count_   = 0;
 };
 
-static_assert(std::forward_iterator<EdgeRange::iterator>);
-static_assert(std::ranges::forward_range<EdgeRange>);
+// -----------------------------------------------------------------------------
+// The few concepts used by the engines, written on <type_traits>: the macOS
+// machines of CRAN compile with SDKs whose standard library lacks most of
+// <concepts> and <ranges>.
+// -----------------------------------------------------------------------------
+template <class A, class B>
+concept SameAs = std::is_same_v<A, B>;
+
+template <class From, class To>
+concept ConvertibleTo = std::is_convertible_v<From, To>;
+
+/// A row of a graph: it can be iterated, more than once, as Edge{dst, wt} values.
+template <class R>
+concept EdgeRow = requires(const R& row, decltype(std::declval<const R&>().begin()) it) {
+    { row.begin() }     -> SameAs<decltype(row.end())>;
+    { it == row.end() } -> ConvertibleTo<bool>;
+    { ++it }            -> SameAs<decltype(row.begin())&>;
+    { *it }             -> ConvertibleTo<Edge>;
+};
+static_assert(EdgeRow<EdgeRange>);
 
 // -----------------------------------------------------------------------------
 // Concept: the interface both algorithms require of a graph. A future directed
@@ -178,12 +195,12 @@ static_assert(std::ranges::forward_range<EdgeRange>);
 // -----------------------------------------------------------------------------
 template <typename G>
 concept GraphLike = requires(const G g, std::uint64_t v) {
-    { g.Size() }        -> std::convertible_to<std::uint64_t>;
-    { g.EdgesOf(v) }    -> std::ranges::forward_range;
-    { g.Strength(v) }   -> std::convertible_to<double>;
-    { g.Degree(v) }     -> std::convertible_to<std::uint64_t>;
-    { g.Strength() }    -> std::convertible_to<double>;
-    { g.TotalWeight() } -> std::convertible_to<double>;
+    { g.Size() }        -> ConvertibleTo<std::uint64_t>;
+    { g.EdgesOf(v) }    -> EdgeRow;
+    { g.Strength(v) }   -> ConvertibleTo<double>;
+    { g.Degree(v) }     -> ConvertibleTo<std::uint64_t>;
+    { g.Strength() }    -> ConvertibleTo<double>;
+    { g.TotalWeight() } -> ConvertibleTo<double>;
 };
 
 // -----------------------------------------------------------------------------
