@@ -4,7 +4,8 @@
 \alias{cluster_milano}
 \alias{cluster_milano.default}
 \alias{cluster_milano.igraph}
-\title{cluster_milano}
+\alias{print.cluster_milano}
+\title{Community detection by persistence maximisation}
 \usage{
 cluster_milano(x, ...)
 
@@ -33,72 +34,98 @@ cluster_milano(x, ...)
   max_level = 0L,
   num_threads = 1L,
   collect_stats = FALSE,
+  weights = NULL,
   ...
 )
+
+\method{print}{cluster_milano}(x, ...)
 }
 \arguments{
-\item{x}{An integer or character vector representing the graph vertices,
-OR an object of class \code{igraph}.}
+\item{x}{A vector (numeric or character) with the identifiers of the graph
+vertices, without repetitions, OR an undirected object of class
+\code{igraph}. For \code{print}, a result of
+\code{cluster_milano}.}
 
-\item{...}{Additional arguments passed to specific methods (e.g., \code{edge_list},
-\code{weights}, \code{tol}, \code{max_level}, etc.).}
+\item{...}{Arguments passed to the methods. An argument that no method
+knows is an error.}
 
-\item{edge_list}{Integer matrix with two columns representing the graph edge list.}
+\item{edge_list}{Matrix or data frame with two columns: each row is an edge,
+given by the identifiers of its endpoints, which must appear
+in \code{x}. Not used for an \code{igraph} object.}
 
-\item{weights}{Numeric vector of positive edge weights. If \code{NULL}, all weights default to 1.}
+\item{weights}{Numeric vector of edge weights, finite and > 0 (zero, negative,
+infinite or missing weights are an error), in the order of
+the edges. If \code{NULL}, the weights are the edge attribute
+\code{weight} of the \code{igraph} object, if present, and 1
+otherwise.}
 
-\item{membership}{Integer vector representing the starting partition: \code{x_i = k} if \code{i in C_k}.
+\item{membership}{Integer vector with the starting partition: \code{membership[i] = k}
+if vertex \code{i} belongs to cluster \eqn{C_k}, with
+\code{k} between 1 and the number of vertices.
 If \code{NULL}, each vertex starts in its own cluster.}
 
 \item{H0}{Selects the quality measure. If \code{NULL}, the persistence
-probability is used. If \code{0} (default), the null-adjusted
-persistence (NAP). If a value in \eqn{(0, 1]}, the
-scaled null-adjusted persistence (Scaled-NAP,
+probability. If \code{0} (default), the null-adjusted
+persistence (NAP). If a value in \eqn{(0, 1]}, the scaled
+null-adjusted persistence (Scaled-NAP,
 \eqn{sNAP_{\alpha}}), with scaling exponent \eqn{\alpha}
-equal to \code{H0}.}
+equal to \code{H0}. See Details.}
 
 \item{seed}{Two forms are accepted. A single non-negative integer is
-the \emph{master seed}: if \code{NULL} or \code{0} a random
-master is generated (and reported in the result); if
-positive, the run is fully reproducible — the seeds of the
-individual restarts are derived deterministically from the
-master in C++ (SplitMix64 mixing, identical to the
-command-line tool). Alternatively, a digit string (e.g. the
+the \emph{master seed}. If it is positive and
+\code{num_threads = 1}, the run is fully reproducible: the
+seeds of the individual restarts are derived
+deterministically from the master (SplitMix64 mixing). If
+\code{NULL} or \code{0}, the master is drawn from the
+generator of R, so that \code{\link{set.seed}} makes the run
+reproducible, and it is reported in the result.
+Alternatively, a digit string (e.g. the
 \code{seed_winning} field of a previous result) is an
-\emph{exact 64-bit seed} used as-is, with no derivation: it
-reproduces that single restart and requires
+\emph{exact 64-bit seed} used as it is, with no derivation:
+it reproduces that single restart and requires
 \code{n_restarts = 1}.}
 
 \item{n_restarts}{Positive integer: number of independent restarts (default
 \code{1}). The best partition across restarts is returned;
 \code{winning_restart} in the result tells which one won.}
 
-\item{tol}{Optional numeric tolerance for the stopping criterion.
-If \code{NULL} (default), an adaptive threshold is calculated dynamically in C++.}
+\item{tol}{Optional minimum gain of a move (>= 0). If \code{NULL}
+(default), 0: a vertex moves only if the score strictly increases.}
 
-\item{max_level}{Optional integer representing the maximum number of aggregation levels.
-If \code{0} (default) or \code{NULL}, the algorithm runs until convergence.}
+\item{max_level}{Optional integer: maximum number of move-node sweeps performed in
+each move-node phase (at each coarsening level of each
+iteration). It does not limit the number of levels.
+The fixed point is still reached (it only stops after a
+full sweep that moves no vertex).
+If \code{0} (default) or \code{NULL}, sweeps are repeated until
+no vertex moves.}
 
 \item{num_threads}{Number of threads for the move-node phase. \code{1} (default)
 runs the deterministic sequential mode; values greater than 1
 enable the lock-free parallel mode (Hogwild!), which is NOT
-deterministic even for a fixed seed.}
+deterministic even for a fixed seed. At most the number of
+hardware threads is used.}
 
 \item{collect_stats}{Logical. If \code{TRUE}, the per-cluster scores are
 computed and returned in \code{clusters_value}. Default \code{FALSE}.}
 }
 \value{
-A list with five elements:
+An object of class \code{cluster_milano}: a list, with a \code{print}
+method, that has the following elements:
 \describe{
-\item{membership}{The optimal vertex partition.}
-\item{score}{The measure value of the optimal partition.}
+\item{membership}{Integer vector with the community of each vertex, in the
+order of \code{x} (of \code{igraph::V(x)} for an \code{igraph}
+object). Communities are numbered from 1. If the identifiers are
+character strings, they are the names of the vector.}
+\item{score}{The value of the measure for this partition.}
 \item{clusters_value}{Numeric vector with the score of each cluster,
 or \code{NULL} unless \code{collect_stats = TRUE}.}
 \item{iterations}{Integer vector: number of move-node sweeps performed
-at each coarsening level.}
+by each move-node phase (one per coarsening level), in order,
+over all the iterations of the fixed point.}
 \item{seed}{The master seed actually used (numeric). Re-running with
 \code{seed} set to this value and the same \code{n_restarts}
-reproduces the result exactly. \code{NA} when the run was launched
+reproduces the result exactly if \code{num_threads = 1}. \code{NA} when the run was launched
 with an exact 64-bit seed string (no master exists in that case).}
 \item{winning_restart}{1-based index of the restart that produced the
 returned partition.}
@@ -106,12 +133,60 @@ returned partition.}
 winning restart (returned as a string because R doubles are exact
 only up to 2^53). Pass it back as \code{seed} to reproduce that
 single winning run directly.}
+\item{levels_per_iteration}{Integer vector: number of move-node phases
+(coarsening levels) of each iteration of the fixed point of the
+winning restart. Its length is the number of iterations and its sum
+is the length of \code{iterations}.}
 }
 }
 \description{
-Calculates the vertex partition with maximum global null-adjusted persistence.
-This function is polymorphic: it automatically detects the input type and accepts
-either a vertex vector (accompanied by an edge list) or directly an \code{igraph} object.
+Finds a vertex partition of an undirected graph that maximises a
+persistence-based quality measure, with the Milano local-search algorithm:
+the persistence probability, the null-adjusted persistence (NAP) or the
+scaled null-adjusted persistence (Scaled-NAP), as selected by \code{H0}.
+The algorithm is a heuristic: the partition returned is a local optimum
+whose communities are connected, not necessarily the global optimum.
+The graph is given either by a vector of vertices and an edge list, or by an
+\code{igraph} object.
+}
+\details{
+\strong{Quality measures.} For a cluster \eqn{C}, let \eqn{w(C)} be the total
+weight of the edges with both endpoints in \eqn{C}, \eqn{s(C)} the sum of the
+strengths (weighted degrees) of its vertices and \eqn{S} the sum of the
+strengths of all the vertices. The value of \eqn{C} is
+\itemize{
+\item persistence probability (\code{H0 = NULL}): \eqn{2 w(C) / s(C)};
+\item null-adjusted persistence, NAP (\code{H0 = 0}):
+\eqn{2 w(C) / s(C) - s(C) / S};
+\item scaled null-adjusted persistence, Scaled-NAP (\code{H0 =}
+\eqn{\alpha}, with \eqn{0 < \alpha \le 1}):
+\eqn{(2 w(C) / s(C) - s(C) / S) (s(C) / S)^{\alpha}}.
+}
+The value of a cluster with \eqn{s(C) = 0} (empty, or made of isolated
+vertices) is 0. The value of a partition is the sum of the values of its
+clusters; with \code{H0 = 1} it is the modularity.
+
+\strong{Graph.} The graph is undirected and simple: each edge is listed once,
+in either direction, and a repeated edge is an error. Self-loops are ignored.
+
+\strong{Algorithm.} The move-node phase moves single vertices into neighbouring communities
+while the gain exceeds the threshold (\code{tol}); then every community
+that is no longer connected is split into its connected components (this
+never lowers the measure), and the two steps are repeated until a check
+splits nothing. Only then is the graph coarsened, and the same procedure is
+repeated on the aggregated graph until no level changes the partition:
+every level is aggregated as a local optimum whose communities are
+connected in the original graph.
+
+This multi-level pass is repeated, starting each time from the partition it
+returned, until the partition no longer changes (fixed point). In the last
+iteration a full move-node sweep of the original graph moved no vertex and
+nothing had to be split, so the returned partition is a local optimum with
+respect to moving a single vertex into a neighbouring community (up to
+\code{tol}) and all its communities are connected. The iterations after
+the first one re-examine only the vertices near the last moves after an
+initial full sweep. Every restart is run to its fixed point before the best
+one is selected.
 }
 \examples{
 library(scalednap)
@@ -120,12 +195,24 @@ library(scalednap)
 edg <- c(1, 2, 1, 3, 1, 4, 2, 3, 3, 4, 4, 5, 5, 6, 5, 7, 6, 7)
 edge_list <- matrix(edg, ncol = 2, byrow = TRUE)
 vertex <- c(1, 2, 3, 4, 5, 6, 7)
-cluster_milano(x = vertex, edge_list = edge_list)
+res <- cluster_milano(x = vertex, edge_list = edge_list, n_restarts = 10)
+res
+res$membership
 
 # --- EXAMPLE 2: igraph input ---
 if (requireNamespace("igraph", quietly = TRUE)) {
   g <- igraph::make_ring(10)
-  cluster_milano(g)
+  res <- cluster_milano(g, seed = 1)
+  # as a "communities" object of igraph, e.g. for plot() and sizes()
+  igraph::make_clusters(g, res$membership, algorithm = "Milano")
 }
 
+}
+\references{
+Avellone et al. (2023), \doi{10.1007/s10288-023-00559-z}.
+
+Avellone et al. (2025), \doi{10.1016/j.ins.2025.123032}.
+}
+\seealso{
+\code{\link{global_persistence}}, \code{\link{local_persistence}}
 }

@@ -1,54 +1,77 @@
-#' @title Extract components from an igraph object
-#' @description Internal utility function to extract vertices, edges, and weights.
-#' @noRd
-.extract_from_igraph <- function(x) {
-  if (!requireNamespace("igraph", quietly = TRUE)) {
-    stop("The 'igraph' package is required for this operation. Install it with install.packages('igraph').")
-  }
-  if (!igraph::is_igraph(x)) {
-    stop("'x' must be a valid igraph object.")
-  }
-  if (igraph::is_directed(x)) {
-    stop("The graph 'x' must be undirected.")
-  }
-
-  weights <- igraph::E(x)$weight
-
-  if (is.null(igraph::V(x)$name)) {
-    vertex <- as.character(as.numeric(igraph::V(x)))
-    edge_list <- igraph::as_edgelist(x, names = FALSE)
-    mode(edge_list) <- "character"
-  } else {
-    vertex <- igraph::V(x)$name
-    edge_list <- igraph::as_edgelist(x, names = TRUE)
-  }
-
-  list(vertex = vertex, edge_list = edge_list, weights = weights)
-}
-
-#' @title cluster_milano
+#' @title Community detection by persistence maximisation
 #'
 #' @description
-#' Calculates the vertex partition with maximum global null-adjusted persistence.
-#' This function is polymorphic: it automatically detects the input type and accepts
-#' either a vertex vector (accompanied by an edge list) or directly an \code{igraph} object.
+#' Finds a vertex partition of an undirected graph that maximises a
+#' persistence-based quality measure, with the Milano local-search algorithm:
+#' the persistence probability, the null-adjusted persistence (NAP) or the
+#' scaled null-adjusted persistence (Scaled-NAP), as selected by \code{H0}.
+#' The algorithm is a heuristic: the partition returned is a local optimum
+#' whose communities are connected, not necessarily the global optimum.
+#' The graph is given either by a vector of vertices and an edge list, or by an
+#' \code{igraph} object.
 #'
-#' @param x   An integer or character vector representing the graph vertices,
-#'            OR an object of class \code{igraph}.
-#' @param ... Additional arguments passed to specific methods (e.g., \code{edge_list},
-#'            \code{weights}, \code{tol}, \code{max_level}, etc.).
+#' @param x   A vector (numeric or character) with the identifiers of the graph
+#'            vertices, without repetitions, OR an undirected object of class
+#'            \code{igraph}. For \code{print}, a result of
+#'            \code{cluster_milano}.
+#' @param ... Arguments passed to the methods. An argument that no method
+#'            knows is an error.
 #'
-#' @return A list with five elements:
+#' @details
+#' \strong{Quality measures.} For a cluster \eqn{C}, let \eqn{w(C)} be the total
+#' weight of the edges with both endpoints in \eqn{C}, \eqn{s(C)} the sum of the
+#' strengths (weighted degrees) of its vertices and \eqn{S} the sum of the
+#' strengths of all the vertices. The value of \eqn{C} is
+#' \itemize{
+#'   \item persistence probability (\code{H0 = NULL}): \eqn{2 w(C) / s(C)};
+#'   \item null-adjusted persistence, NAP (\code{H0 = 0}):
+#'         \eqn{2 w(C) / s(C) - s(C) / S};
+#'   \item scaled null-adjusted persistence, Scaled-NAP (\code{H0 =}
+#'         \eqn{\alpha}, with \eqn{0 < \alpha \le 1}):
+#'         \eqn{(2 w(C) / s(C) - s(C) / S) (s(C) / S)^{\alpha}}.
+#' }
+#' The value of a cluster with \eqn{s(C) = 0} (empty, or made of isolated
+#' vertices) is 0. The value of a partition is the sum of the values of its
+#' clusters; with \code{H0 = 1} it is the modularity.
+#'
+#' \strong{Graph.} The graph is undirected and simple: each edge is listed once,
+#' in either direction, and a repeated edge is an error. Self-loops are ignored.
+#'
+#' \strong{Algorithm.} The move-node phase moves single vertices into neighbouring communities
+#' while the gain exceeds the threshold (\code{tol}); then every community
+#' that is no longer connected is split into its connected components (this
+#' never lowers the measure), and the two steps are repeated until a check
+#' splits nothing. Only then is the graph coarsened, and the same procedure is
+#' repeated on the aggregated graph until no level changes the partition:
+#' every level is aggregated as a local optimum whose communities are
+#' connected in the original graph.
+#'
+#' This multi-level pass is repeated, starting each time from the partition it
+#' returned, until the partition no longer changes (fixed point). In the last
+#' iteration a full move-node sweep of the original graph moved no vertex and
+#' nothing had to be split, so the returned partition is a local optimum with
+#' respect to moving a single vertex into a neighbouring community (up to
+#' \code{tol}) and all its communities are connected. The iterations after
+#' the first one re-examine only the vertices near the last moves after an
+#' initial full sweep. Every restart is run to its fixed point before the best
+#' one is selected.
+#'
+#' @return An object of class \code{cluster_milano}: a list, with a \code{print}
+#'         method, that has the following elements:
 #' \describe{
-#'   \item{membership}{The optimal vertex partition.}
-#'   \item{score}{The measure value of the optimal partition.}
+#'   \item{membership}{Integer vector with the community of each vertex, in the
+#'         order of \code{x} (of \code{igraph::V(x)} for an \code{igraph}
+#'         object). Communities are numbered from 1. If the identifiers are
+#'         character strings, they are the names of the vector.}
+#'   \item{score}{The value of the measure for this partition.}
 #'   \item{clusters_value}{Numeric vector with the score of each cluster,
 #'         or \code{NULL} unless \code{collect_stats = TRUE}.}
 #'   \item{iterations}{Integer vector: number of move-node sweeps performed
-#'         at each coarsening level.}
+#'         by each move-node phase (one per coarsening level), in order,
+#'         over all the iterations of the fixed point.}
 #'   \item{seed}{The master seed actually used (numeric). Re-running with
 #'         \code{seed} set to this value and the same \code{n_restarts}
-#'         reproduces the result exactly. \code{NA} when the run was launched
+#'         reproduces the result exactly if \code{num_threads = 1}. \code{NA} when the run was launched
 #'         with an exact 64-bit seed string (no master exists in that case).}
 #'   \item{winning_restart}{1-based index of the restart that produced the
 #'         returned partition.}
@@ -56,7 +79,18 @@
 #'         winning restart (returned as a string because R doubles are exact
 #'         only up to 2^53). Pass it back as \code{seed} to reproduce that
 #'         single winning run directly.}
+#'   \item{levels_per_iteration}{Integer vector: number of move-node phases
+#'         (coarsening levels) of each iteration of the fixed point of the
+#'         winning restart. Its length is the number of iterations and its sum
+#'         is the length of \code{iterations}.}
 #' }
+#'
+#' @references
+#' Avellone et al. (2023), \doi{10.1007/s10288-023-00559-z}.
+#'
+#' Avellone et al. (2025), \doi{10.1016/j.ins.2025.123032}.
+#'
+#' @seealso \code{\link{global_persistence}}, \code{\link{local_persistence}}
 #'
 #' @examples
 #' library(scalednap)
@@ -65,12 +99,16 @@
 #' edg <- c(1, 2, 1, 3, 1, 4, 2, 3, 3, 4, 4, 5, 5, 6, 5, 7, 6, 7)
 #' edge_list <- matrix(edg, ncol = 2, byrow = TRUE)
 #' vertex <- c(1, 2, 3, 4, 5, 6, 7)
-#' cluster_milano(x = vertex, edge_list = edge_list)
+#' res <- cluster_milano(x = vertex, edge_list = edge_list, n_restarts = 10)
+#' res
+#' res$membership
 #'
 #' # --- EXAMPLE 2: igraph input ---
 #' if (requireNamespace("igraph", quietly = TRUE)) {
 #'   g <- igraph::make_ring(10)
-#'   cluster_milano(g)
+#'   res <- cluster_milano(g, seed = 1)
+#'   # as a "communities" object of igraph, e.g. for plot() and sizes()
+#'   igraph::make_clusters(g, res$membership, algorithm = "Milano")
 #' }
 #'
 #' @export
@@ -79,177 +117,151 @@ cluster_milano <- function(x, ...) {
 }
 
 #' @rdname cluster_milano
-#' @param edge_list  Integer matrix with two columns representing the graph edge list.
-#' @param weights    Numeric vector of positive edge weights. If \code{NULL}, all weights default to 1.
-#' @param membership Integer vector representing the starting partition: \code{x_i = k} if \code{i in C_k}.
+#' @param edge_list  Matrix or data frame with two columns: each row is an edge,
+#'                   given by the identifiers of its endpoints, which must appear
+#'                   in \code{x}. Not used for an \code{igraph} object.
+#' @param weights    Numeric vector of edge weights, finite and > 0 (zero, negative,
+#'                   infinite or missing weights are an error), in the order of
+#'                   the edges. If \code{NULL}, the weights are the edge attribute
+#'                   \code{weight} of the \code{igraph} object, if present, and 1
+#'                   otherwise.
+#' @param membership Integer vector with the starting partition: \code{membership[i] = k}
+#'                   if vertex \code{i} belongs to cluster \eqn{C_k}, with
+#'                   \code{k} between 1 and the number of vertices.
 #'                   If \code{NULL}, each vertex starts in its own cluster.
 #' @param H0         Selects the quality measure. If \code{NULL}, the persistence
-#'                   probability is used. If \code{0} (default), the null-adjusted
-#'                   persistence (NAP). If a value in \eqn{(0, 1]}, the
-#'                   scaled null-adjusted persistence (Scaled-NAP,
+#'                   probability. If \code{0} (default), the null-adjusted
+#'                   persistence (NAP). If a value in \eqn{(0, 1]}, the scaled
+#'                   null-adjusted persistence (Scaled-NAP,
 #'                   \eqn{sNAP_{\alpha}}), with scaling exponent \eqn{\alpha}
-#'                   equal to \code{H0}.
+#'                   equal to \code{H0}. See Details.
 #' @param seed       Two forms are accepted. A single non-negative integer is
-#'                   the \emph{master seed}: if \code{NULL} or \code{0} a random
-#'                   master is generated (and reported in the result); if
-#'                   positive, the run is fully reproducible — the seeds of the
-#'                   individual restarts are derived deterministically from the
-#'                   master in C++ (SplitMix64 mixing, identical to the
-#'                   command-line tool). Alternatively, a digit string (e.g. the
+#'                   the \emph{master seed}. If it is positive and
+#'                   \code{num_threads = 1}, the run is fully reproducible: the
+#'                   seeds of the individual restarts are derived
+#'                   deterministically from the master (SplitMix64 mixing). If
+#'                   \code{NULL} or \code{0}, the master is drawn from the
+#'                   generator of R, so that \code{\link{set.seed}} makes the run
+#'                   reproducible, and it is reported in the result.
+#'                   Alternatively, a digit string (e.g. the
 #'                   \code{seed_winning} field of a previous result) is an
-#'                   \emph{exact 64-bit seed} used as-is, with no derivation: it
-#'                   reproduces that single restart and requires
+#'                   \emph{exact 64-bit seed} used as it is, with no derivation:
+#'                   it reproduces that single restart and requires
 #'                   \code{n_restarts = 1}.
 #' @param n_restarts Positive integer: number of independent restarts (default
 #'                   \code{1}). The best partition across restarts is returned;
 #'                   \code{winning_restart} in the result tells which one won.
-#' @param tol        Optional numeric tolerance for the stopping criterion.
-#'                   If \code{NULL} (default), an adaptive threshold is calculated dynamically in C++.
-#' @param max_level  Optional integer representing the maximum number of aggregation levels.
-#'                   If \code{0} (default) or \code{NULL}, the algorithm runs until convergence.
+#' @param tol        Optional minimum gain of a move (>= 0). If \code{NULL}
+#'                   (default), 0: a vertex moves only if the score strictly increases.
+#' @param max_level  Optional integer: maximum number of move-node sweeps performed in
+#'                   each move-node phase (at each coarsening level of each
+#'                   iteration). It does not limit the number of levels.
+#'                   The fixed point is still reached (it only stops after a
+#'                   full sweep that moves no vertex).
+#'                   If \code{0} (default) or \code{NULL}, sweeps are repeated until
+#'                   no vertex moves.
 #' @param num_threads Number of threads for the move-node phase. \code{1} (default)
 #'                   runs the deterministic sequential mode; values greater than 1
 #'                   enable the lock-free parallel mode (Hogwild!), which is NOT
-#'                   deterministic even for a fixed seed.
+#'                   deterministic even for a fixed seed. At most the number of
+#'                   hardware threads is used.
 #' @param collect_stats Logical. If \code{TRUE}, the per-cluster scores are
 #'                   computed and returned in \code{clusters_value}. Default \code{FALSE}.
 #' @export
 cluster_milano.default <- function(x, edge_list, weights = NULL, membership = NULL, H0 = 0, seed = NULL, n_restarts = 1L, tol = NULL, max_level = 0L, num_threads = 1L, collect_stats = FALSE, ...) {
-  vertex <- x
-  n <- length(vertex)
+  .check_dots(...)
+  graph <- .prepare_graph(x, edge_list, weights)
+  n <- length(graph$vertex)
 
-  # --- Validate vertex and edge_list ------------------------------------------
-  if (!is.vector(vertex)) {
-    stop("vertex must be a vector.")
-  }
-  if (any(duplicated(vertex))) {
-    stop("vertex contains duplicated values.")
-  }
-  if (!is.matrix(edge_list) || ncol(edge_list) != 2L) {
-    stop("edge_list must be a two-column integer matrix.")
-  }
-  if (!all(unique(as.vector(edge_list)) %in% vertex)) {
-    stop("edge_list contains values not belonging to vertex.")
-  }
-  # --- Validate weights -------------------------------------------------------
-  if (!is.null(weights)) {
-    if (!is.vector(weights)) stop("weights must be a vector.")
-    if (length(weights) != nrow(edge_list)) stop(sprintf("weights must have length %d.", nrow(edge_list)))
-    if (any(!is.finite(weights)) || any(weights <= 0)) stop("weights must be positive finite values.")
-  }
   # --- Validate Membership ----------------------------------------------------
   if (is.null(membership)) {
     membership <- seq_len(n)
   } else {
-    if (length(membership) != n) {
-      stop("membership and vertex must agree on length.")
-    }
-    if (min(membership) < 1L || max(membership) > n) {
-      stop(sprintf("membership values must be between 1 and %d.", n))
+    membership <- .check_membership(membership, n)
+    if (any(membership > n)) {
+      stop(sprintf("membership values must be between 1 and %d.", n), call. = FALSE)
     }
   }
-  # --- Validate H0 ------------------------------------------------------------
-  # Semantica allineata a extractH0 (rwrapper.cpp):
-  #   NULL -> persistence probability
-  #   0    -> null-adjusted persistence
-  #   > 0  -> scaled null-adjusted persistence Scaled-NAP, sNAP_alpha (alpha = H0)
-  # Retrocompatibilita': i vecchi TRUE/FALSE vengono mappati con un warning.
-  if (is.logical(H0) && length(H0) == 1L && !is.na(H0)) {
-    warning("logical H0 is deprecated: use H0 = 0 instead of TRUE, H0 = NULL instead of FALSE.")
-    H0 <- if (H0) 0 else NULL
-  }
-  if (!is.null(H0)) {
-    if (!is.numeric(H0) || length(H0) != 1L || is.na(H0) || H0 < 0 || H0 > 1) {
-      stop("H0 must be NULL (persistence probability) or a single numeric value between 0 and 1.")
-    }
-    H0 <- as.numeric(H0)
-  }
-  H0_internal <- H0
+  H0 <- .check_H0(H0)
+
   # --- Validate Seed ----------------------------------------------------------
-  # Due forme:
-  #  - numerico: MASTER seed (NULL o 0 = casuale); i seed dei restart sono
-  #    derivati deterministicamente in C++ (SplitMix64)
-  #  - stringa di cifre: seed DIRETTO a 64 bit (es. il campo seed_winning di
-  #    un run precedente), usato cosi' com'e'; richiede n_restarts = 1
+  # Two forms:
+  #  - numeric: MASTER seed; the seeds of the restarts are derived from it in C++
+  #    (SplitMix64). NULL or 0: the master is drawn from R's generator, so that
+  #    set.seed() makes the run reproducible.
+  #  - digit string: exact 64-bit seed (e.g. the seed_winning element of a
+  #    previous result), used as it is; it requires n_restarts = 1.
   if (!is.null(seed)) {
     if (is.character(seed)) {
       if (length(seed) != 1L || is.na(seed) || !grepl("^[0-9]+$", seed)) {
-        stop("character seed must be a single digit string (e.g. the seed_winning field of a previous run).")
+        stop("character seed must be a single digit string (e.g. the seed_winning field of a previous run).", call. = FALSE)
       }
     } else if (!is.numeric(seed) || length(seed) != 1L || is.na(seed) ||
                seed < 0 || seed != round(seed)) {
-      stop("seed must be a single non-negative integer (master seed) or a digit string (exact 64-bit seed).")
+      stop("seed must be a single non-negative integer (master seed) or a digit string (exact 64-bit seed).", call. = FALSE)
     } else {
       if (seed > .Machine$integer.max) {
-        stop("numeric seed exceeds .Machine$integer.max: pass it as a digit string for exact 64-bit seeds.")
+        stop("numeric seed exceeds .Machine$integer.max: pass it as a digit string for exact 64-bit seeds.", call. = FALSE)
       }
       seed <- as.integer(seed)
     }
   }
+  if (is.null(seed) || identical(seed, 0L)) seed <- sample.int(.Machine$integer.max, 1L)
   # --- Validate n_restarts ------------------------------------------------------
   if (!is.numeric(n_restarts) || length(n_restarts) != 1L || is.na(n_restarts) ||
       n_restarts < 1 || n_restarts != round(n_restarts)) {
-    stop("n_restarts must be a single positive integer.")
+    stop("n_restarts must be a single positive integer.", call. = FALSE)
   }
   n_restarts <- as.integer(n_restarts)
   if (is.character(seed) && n_restarts != 1L) {
-    stop("a character seed identifies a single exact restart: n_restarts must be 1 (use a numeric master seed for multi-restart).")
+    stop("a character seed identifies a single exact restart: n_restarts must be 1 (use a numeric master seed for multi-restart).", call. = FALSE)
   }
   # --- Validate tol -----------------------------------------------------------
   if (!is.null(tol)) {
-    if (!is.numeric(tol) || length(tol) != 1L || tol <= 0) {
-      stop("tol must be a single positive numeric value, or NULL.")
+    if (!is.numeric(tol) || length(tol) != 1L || !is.finite(tol) || tol < 0) {
+      stop("tol must be a single finite numeric value >= 0, or NULL.", call. = FALSE)
     }
   }
   # --- Validate max_level -----------------------------------------------------
   if (is.null(max_level)) {
     max_level <- 0L
   }
-  if (!is.numeric(max_level) || length(max_level) != 1L || max_level < 0 || max_level != round(max_level)) {
-    stop("max_level must be a single non-negative integer.")
+  if (!is.numeric(max_level) || length(max_level) != 1L || is.na(max_level) || max_level < 0 || max_level != round(max_level)) {
+    stop("max_level must be a single non-negative integer.", call. = FALSE)
   }
   # --- Validate num_threads ---------------------------------------------------
   if (!is.numeric(num_threads) || length(num_threads) != 1L ||
       is.na(num_threads) || num_threads < 1 || num_threads != round(num_threads)) {
-    stop("num_threads must be a single positive integer.")
+    stop("num_threads must be a single positive integer.", call. = FALSE)
   }
   num_threads <- as.integer(num_threads)
   # --- Validate collect_stats -------------------------------------------------
   if (!is.logical(collect_stats) || length(collect_stats) != 1L || is.na(collect_stats)) {
-    stop("collect_stats must be a single logical value (TRUE or FALSE).")
+    stop("collect_stats must be a single logical value (TRUE or FALSE).", call. = FALSE)
   }
-  if (!is.character(vertex)) vertex <- as.character(vertex)
-  if (!is.character(edge_list)) edge_list <- matrix(as.character(edge_list), ncol = 2L)
-
-  if (is.null(weights)) {
-    weights <- rep(1.0, nrow(edge_list))
-  } else if (!is.numeric(weights)) {
-    weights <- as.numeric(weights)
-  }
-
-  if (!is.integer(membership)) membership <- as.integer(membership)
-
   if (!is.null(tol) && !is.double(tol)) tol <- as.numeric(tol)
   if (!is.integer(max_level)) max_level <- as.integer(max_level)
 
-  result <- tryCatch(
-    .Call(C_cluster_milano, vertex, edge_list, weights, membership, H0_internal,
+  result <- .run_core(
+    .Call(C_cluster_milano, graph$vertex, graph$edge_list, graph$weights, membership, H0,
           seed, n_restarts, tol, max_level, num_threads, collect_stats),
-    error = function(e) stop(e$message)
+    graph$vertex
   )
-
-  return(result)
+  if (is.character(x)) names(result$membership) <- graph$vertex
+  class(result) <- "cluster_milano"
+  result
 }
 
 #' @rdname cluster_milano
 #' @export
-cluster_milano.igraph <- function(x, membership = NULL, H0 = 0, seed = NULL, n_restarts = 1L, tol = NULL, max_level = 0L, num_threads = 1L, collect_stats = FALSE, ...) {
+cluster_milano.igraph <- function(x, membership = NULL, H0 = 0, seed = NULL, n_restarts = 1L, tol = NULL, max_level = 0L, num_threads = 1L, collect_stats = FALSE, weights = NULL, ...) {
+  .check_dots(...)
   g_data <- .extract_from_igraph(x)
 
   cluster_milano.default(
     x = g_data$vertex,
     edge_list = g_data$edge_list,
-    weights = g_data$weights,
+    weights = if (is.null(weights)) g_data$weights else weights,
     membership = membership,
     H0 = H0,
     seed = seed,
@@ -259,4 +271,20 @@ cluster_milano.igraph <- function(x, membership = NULL, H0 = 0, seed = NULL, n_r
     num_threads = num_threads,
     collect_stats = collect_stats
   )
+}
+
+#' @rdname cluster_milano
+#' @export
+print.cluster_milano <- function(x, ...) {
+  k <- max(0L, x$membership)
+  sizes <- tabulate(x$membership, nbins = k)
+  cat(sprintf("Partition of %d vertices into %d communities, score %s\n",
+              length(x$membership), k, format(x$score)))
+  if (k > 0L) {
+    shown <- sort(sizes, decreasing = TRUE)[seq_len(min(k, 10L))]
+    cat("Community sizes: ", paste(shown, collapse = " "),
+        if (k > 10L) sprintf(" ... (%d more)", k - 10L), "\n", sep = "")
+  }
+  cat("Elements: ", paste(names(x), collapse = ", "), "\n", sep = "")
+  invisible(x)
 }

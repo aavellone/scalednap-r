@@ -1,11 +1,11 @@
-#' @title scalednap
+#' @title scalednap: community detection by scaled null-adjusted persistence
 #'
 #' @description
-#' Given a non-oriented graph, calculates the optimal vertex partition using
-#' persistence as the objective function.
-#'
-#' @details
-#' See manual entries.
+#' Finds the vertex partition of an undirected graph that maximises a
+#' persistence-based measure, with the Milano local-search algorithm
+#' (\code{\link{cluster_milano}}), and computes the value of a given partition
+#' (\code{\link{global_persistence}}) or of a single cluster
+#' (\code{\link{local_persistence}}).
 #'
 #' @docType package
 #' @useDynLib scalednap, .registration=TRUE, .fixes="C_"
