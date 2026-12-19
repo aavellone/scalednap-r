@@ -4,33 +4,43 @@
 \alias{local_persistence}
 \alias{local_persistence.default}
 \alias{local_persistence.igraph}
-\title{local_persistence}
+\title{Persistence of a single cluster}
 \usage{
 local_persistence(x, ...)
 
 \method{local_persistence}{default}(x, edge_list, weights = NULL, cluster, H0 = 0, ...)
 
-\method{local_persistence}{igraph}(x, cluster, H0 = 0, ...)
+\method{local_persistence}{igraph}(x, cluster, H0 = 0, weights = NULL, ...)
 }
 \arguments{
-\item{x}{An integer or character vector representing the graph vertices,
-OR an object of class \code{igraph}.}
+\item{x}{A vector (numeric or character) with the identifiers of the graph
+vertices, without repetitions, OR an undirected object of class
+\code{igraph}.}
 
-\item{...}{Additional arguments passed to specific methods (e.g., \code{edge_list},
-\code{weights}, \code{cluster}, \code{H0}).}
+\item{...}{Arguments passed to the methods. An argument that no method
+knows is an error.}
 
-\item{edge_list}{Integer matrix with two columns representing the graph edge list.}
+\item{edge_list}{Matrix or data frame with two columns: each row is an edge,
+given by the identifiers of its endpoints, which must appear
+in \code{x}. Not used for an \code{igraph} object.}
 
-\item{weights}{Numeric vector of edge weights. If \code{NULL}, all weights default to 1.}
+\item{weights}{Numeric vector of edge weights, finite and > 0 (zero, negative,
+infinite or missing weights are an error), in the order of
+the edges. If \code{NULL}, the weights are the edge attribute
+\code{weight} of the \code{igraph} object, if present, and 1
+otherwise.}
 
-\item{cluster}{Binary incidence vector of the cluster: \code{x_i = 1} if \code{i in C}, 0 otherwise.}
+\item{cluster}{Incidence vector of the cluster (0/1 or logical), in the order
+of \code{x} (of \code{igraph::V(x)} for an \code{igraph}
+object): \code{cluster[i] = 1} if vertex \code{i} belongs to
+the cluster, 0 otherwise.}
 
 \item{H0}{Selects the quality measure. If \code{NULL}, the persistence
-probability is used. If \code{0} (default), the null-adjusted
-persistence (NAP). If a value in \eqn{(0, 1]}, the
-scaled null-adjusted persistence (Scaled-NAP,
+probability. If \code{0} (default), the null-adjusted
+persistence (NAP). If a value in \eqn{(0, 1]}, the scaled
+null-adjusted persistence (Scaled-NAP,
 \eqn{sNAP_{\alpha}}), with scaling exponent \eqn{\alpha}
-equal to \code{H0}.}
+equal to \code{H0}. See Details.}
 }
 \value{
 Numeric scalar: the persistence probability when \code{H0 = NULL},
@@ -40,10 +50,32 @@ or the scaled null-adjusted persistence (Scaled-NAP,
 is in \eqn{(0, 1]}.
 }
 \description{
-Given the incidence vector of a vertex subset, calculates either the
-persistence probability or the null-adjusted persistence of cluster C.
-This function is polymorphic: it automatically detects the input type and accepts
-either a vertex vector (accompanied by an edge list) or directly an \code{igraph} object.
+Value of a single cluster of vertices of an undirected graph. The measure is
+the persistence probability, the null-adjusted persistence (NAP) or the
+scaled null-adjusted persistence (Scaled-NAP), as selected by \code{H0}.
+The graph is given either by a vector of vertices and an edge list, or by an
+\code{igraph} object.
+}
+\details{
+\strong{Quality measures.} For a cluster \eqn{C}, let \eqn{w(C)} be the total
+weight of the edges with both endpoints in \eqn{C}, \eqn{s(C)} the sum of the
+strengths (weighted degrees) of its vertices and \eqn{S} the sum of the
+strengths of all the vertices. The value of \eqn{C} is
+\itemize{
+\item persistence probability (\code{H0 = NULL}): \eqn{2 w(C) / s(C)};
+\item null-adjusted persistence, NAP (\code{H0 = 0}):
+\eqn{2 w(C) / s(C) - s(C) / S};
+\item scaled null-adjusted persistence, Scaled-NAP (\code{H0 =}
+\eqn{\alpha}, with \eqn{0 < \alpha \le 1}):
+\eqn{(2 w(C) / s(C) - s(C) / S) (s(C) / S)^{\alpha}}.
+}
+The value of a cluster with \eqn{s(C) = 0} (empty, or made of isolated
+vertices) is 0. The value of a partition is the sum of the values of its
+clusters; with \code{H0 = 1} it is the modularity.
+
+\strong{Graph.} The graph is undirected and simple: each edge is listed once,
+in either direction, and a repeated edge is an error. Self-loops are ignored.
+The sum of the edge weights must be between 1e-300 and 1e300.
 }
 \examples{
 library(scalednap)
@@ -62,4 +94,12 @@ if (requireNamespace("igraph", quietly = TRUE)) {
   local_persistence(g, cluster = cluster_bin)
 }
 
+}
+\references{
+Avellone et al. (2023), \doi{10.1007/s10288-023-00559-z}.
+
+Avellone et al. (2025), \doi{10.1016/j.ins.2025.123032}.
+}
+\seealso{
+\code{\link{cluster_milano}}, \code{\link{global_persistence}}
 }

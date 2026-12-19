@@ -21,7 +21,7 @@
 
 #include "my_exception.h"
 #include "rwrapper.h"
-#include "random.h"
+#include "core_random.h"
 #include "grafi.h"
 #include "community_measure.h"
 #include "milano_algorithm.h"
@@ -82,8 +82,11 @@ public:
         }
     }
     
-    Milano::UGraph buildGraph() const {
-        return Milano::UGraph(position_to_vertex.size(), edge_list);
+    // Builds the graph and frees the edge list, which is no longer needed.
+    Milano::UGraph buildGraph() {
+        Milano::UGraph g(position_to_vertex.size(), edge_list);
+        Milano::EdgeList().swap(edge_list);
+        return g;
     }
     
     std::size_t vertexCount() const {
@@ -323,8 +326,11 @@ extern "C" {
             data.loadEdgeList(edge_list_r, weights_r);
             
             Milano::UGraph grafo = data.buildGraph();
-            Milano::Partition start_partition =
-            buildInitialPartition(loadMembershipVector(membership_r, data.vertexCount()));
+            // Initial partition passed to Milano as the unified membership vector
+            // (R 1-based -> 0-based; empty means singletons). No Partition build.
+            std::vector<std::uint64_t> start_membership =
+                loadMembershipVector(membership_r, data.vertexCount());
+            for (auto& c : start_membership) c = (c > 0) ? c - 1 : 0;
             
             // n_restarts: numero di restart indipendenti (default 1).
             std::size_t n_restarts = 1;
@@ -383,8 +389,8 @@ extern "C" {
                 seeds.push_back(direct_value);
             } else {
                 if (master_seed == 0) {
-                    master_seed = Milano::Random::GENERATORE_SEED_RANDOM
-                                  .RndNextInt(1, 0x7FFFFFFF);
+                    master_seed = core::Random::Shared()
+                                  .NextInt(1, 0x7FFFFFFF);
                 }
                 // Derivazione deterministica dal master seed (stessa logica
                 // di execute_and_measure a singola replica).
@@ -394,14 +400,10 @@ extern "C" {
                 }
             }
             
-            // Threshold: dinamico se NULL, esplicito altrimenti.
-            double threshold = 1e-7;
+            // Threshold: 0 (strict improvement) se NULL, esplicito altrimenti.
+            double threshold = 0.0;
             if (!Rf_isNull(tol_r) && Rf_xlength(tol_r) > 0) {
                 threshold = REAL(tol_r)[0];
-            } else {
-                double ts = grafo.TotalWeight() * 2.0;
-                if (ts > 0.0)
-                    threshold = std::clamp(1.0 / (10.0 * ts), 1e-10, 1e-6);
             }
             
             // max_level: 0 = illimitato.
@@ -431,7 +433,7 @@ extern "C" {
             auto [milano_res, best_value] = dispatch_measure(h0, num_threads, [&](auto& measure) {
                 Milano::MilanoResult res = Milano::milano_communities(
                                                                       grafo, measure,
-                                                                      start_partition, threshold, max_level,
+                                                                      start_membership, threshold, max_level,
                                                                       collect_stats, seeds, num_threads);
                 // Con collect_stats gli score per cluster sono già calcolati:
                 // il globale è la loro somma (stessa semantica di globalScore).
@@ -468,7 +470,8 @@ extern "C" {
                 }
             }
 
-            // Sweep di moveNode per ciascun livello di coarsening.
+            // Sweep di ciascuna chiamata di moveNode, in ordine, su tutte le
+            // iterazioni del punto fisso (vedi levels_per_iteration).
             SEXP iterations_r = RHelper::createIntVector(
                                                          static_cast<R_xlen_t>(milano_res.move_node_iterations.size()), guard);
             int* it = INTEGER(iterations_r);
@@ -487,6 +490,16 @@ extern "C" {
             SEXP winning_restart_r = RHelper::createIntVector(1, guard);
             INTEGER(winning_restart_r)[0] = winning_restart;
 
+            // Chiamate di moveNode (livelli) di ciascuna iterazione del punto
+            // fisso del restart vincente: la lunghezza e' il numero di
+            // iterazioni, la somma e' la lunghezza di "iterations".
+            SEXP levels_per_iteration_r = RHelper::createIntVector(
+                                                         static_cast<R_xlen_t>(milano_res.levels_per_iteration.size()), guard);
+            int* lpi = INTEGER(levels_per_iteration_r);
+            for (std::size_t i = 0; i < milano_res.levels_per_iteration.size(); ++i) {
+                lpi[i] = static_cast<int>(milano_res.levels_per_iteration[i]);
+            }
+
             // "seed" e' il MASTER seed: e' l'handle di riproducibilita'
             // (stesso seed + n_restarts -> stesso identico risultato).
             // "seed_winning" e' il seed effettivo (64 bit, derivato con
@@ -499,7 +512,7 @@ extern "C" {
                 ? RHelper::createScalarReal(NA_REAL, guard)
                 : RHelper::createScalarReal(static_cast<double>(master_seed), guard);
 
-            SEXP result_r = RHelper::createNamedList(7, guard);
+            SEXP result_r = RHelper::createNamedList(8, guard);
             RHelper::setListElement(result_r, 0, membership_result_r,                                    "membership");
             RHelper::setListElement(result_r, 1, RHelper::createScalarReal(best_value, guard),           "score");
             RHelper::setListElement(result_r, 2, clusters_value_r,                                       "clusters_value");
@@ -508,6 +521,7 @@ extern "C" {
             RHelper::setListElement(result_r, 5, winning_restart_r,                                      "winning_restart");
             RHelper::setListElement(result_r, 6, RHelper::createScalarString(
                                                                              std::to_string(milano_res.winning_seed), guard),               "seed_winning");
+            RHelper::setListElement(result_r, 7, levels_per_iteration_r,                                 "levels_per_iteration");
             return result_r;
             
         } catch (const std::exception& ex) { forwardExceptionToR(ex.what()); }
