@@ -30,6 +30,8 @@
   `NULL`.
 * Vertices such as 100000 are recognised when the vertices are integer and the
   edge list is double, or the reverse.
+* Vertex names are recognised also when the vertices and the edge list have
+  different encodings.
 * `edge_list` can be a data frame with two columns.
 * The documentation gives the formulas of the three measures, and states that
   the value of an empty cluster is 0.

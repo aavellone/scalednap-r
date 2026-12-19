@@ -72,6 +72,39 @@ test_that("the fixed point is a connected local optimum for single-vertex moves"
   }
 })
 
+# Moves that tie up to rounding (H0 = 1 is modularity, where ties are common):
+# with these seeds an iteration ends with the score of the previous one. The
+# run must go on until a sweep moves nothing, not stop there.
+test_that("a run that meets ties still ends with a sweep that moves nothing", {
+  v <- 1:13
+  el <- cbind(c(1, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 10, 11),
+              c(3, 6, 10, 3, 7, 11, 7, 11, 8, 12, 9, 13, 13, 13, 12))
+  for (s in c("10", "12", "28", "38", "40")) {
+    r <- cluster_milano(v, edge_list = el, H0 = 1, seed = s)
+    expect_identical(fp_improving_moves(v, el, r$membership, 1, 1e-12), 0L)
+    expect_identical(tail(r$levels_per_iteration, 1L), 1L)
+    expect_identical(tail(r$iterations, 1L), 1L)
+  }
+  g <- fp_graph()
+  r <- cluster_milano(g$v, edge_list = g$el, H0 = 1, seed = 124L)
+  expect_identical(fp_improving_moves(g$v, g$el, r$membership, 1, 1e-12), 0L)
+})
+
+test_that("two threads give a connected local optimum with the score reported", {
+  g <- fp_graph()
+  for (h0 in list(NULL, 0, 0.5, 1)) {
+    r <- cluster_milano(g$v, edge_list = g$el, H0 = h0, seed = 3L, n_restarts = 2L,
+                        num_threads = 2L)
+    expect_identical(fp_improving_moves(g$v, g$el, r$membership, h0, 1e-12), 0L)
+    expect_identical(tail(r$levels_per_iteration, 1L), 1L)
+    expect_identical(tail(r$iterations, 1L), 1L)
+    expect_identical(sort(unique(r$membership)), seq_len(max(r$membership)))
+    expect_true(fp_connected(g$v, g$el, r$membership))
+    gp <- global_persistence(g$v, edge_list = g$el, membership = r$membership, H0 = h0)
+    expect_equal(r$score, gp$score, tolerance = 1e-9)
+  }
+})
+
 test_that("the correction is not vacuous: some runs need more than one iteration of work", {
   g <- fp_graph()
   n_iter <- vapply(1:10, function(s)

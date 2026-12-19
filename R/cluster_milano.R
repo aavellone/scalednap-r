@@ -51,7 +51,8 @@
 #' iteration a full move-node sweep of the original graph moved no vertex and
 #' nothing had to be split, so the returned partition is a local optimum with
 #' respect to moving a single vertex into a neighbouring community (up to
-#' \code{tol}) and all its communities are connected. The iterations after
+#' \code{tol} and to the rounding of floating-point arithmetic) and all its
+#' communities are connected, whatever \code{num_threads}. The iterations after
 #' the first one re-examine only the vertices near the last moves after an
 #' initial full sweep. Every restart is run to its fixed point before the best
 #' one is selected.
@@ -209,7 +210,7 @@ cluster_milano.default <- function(x, edge_list, weights = NULL, membership = NU
   if (is.null(seed) || identical(seed, 0L)) seed <- sample.int(.Machine$integer.max, 1L)
   # --- Validate n_restarts ------------------------------------------------------
   if (!is.numeric(n_restarts) || length(n_restarts) != 1L || is.na(n_restarts) ||
-      n_restarts < 1 || n_restarts != round(n_restarts)) {
+      n_restarts < 1 || n_restarts > .Machine$integer.max || n_restarts != round(n_restarts)) {
     stop("n_restarts must be a single positive integer.", call. = FALSE)
   }
   n_restarts <- as.integer(n_restarts)
@@ -226,12 +227,14 @@ cluster_milano.default <- function(x, edge_list, weights = NULL, membership = NU
   if (is.null(max_level)) {
     max_level <- 0L
   }
-  if (!is.numeric(max_level) || length(max_level) != 1L || is.na(max_level) || max_level < 0 || max_level != round(max_level)) {
+  if (!is.numeric(max_level) || length(max_level) != 1L || is.na(max_level) ||
+      max_level < 0 || max_level > .Machine$integer.max || max_level != round(max_level)) {
     stop("max_level must be a single non-negative integer.", call. = FALSE)
   }
   # --- Validate num_threads ---------------------------------------------------
   if (!is.numeric(num_threads) || length(num_threads) != 1L ||
-      is.na(num_threads) || num_threads < 1 || num_threads != round(num_threads)) {
+      is.na(num_threads) || num_threads < 1 || num_threads > .Machine$integer.max ||
+      num_threads != round(num_threads)) {
     stop("num_threads must be a single positive integer.", call. = FALSE)
   }
   num_threads <- as.integer(num_threads)

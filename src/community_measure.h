@@ -51,6 +51,7 @@
 #include <iomanip>
 #include <sstream>
 #include <algorithm>
+#include <limits>
 #include <stdexcept>
 #include <atomic>
 #include <type_traits>
@@ -231,6 +232,7 @@ namespace Milano {
      *  - @c localScore(G, com) — quality of a single community.
      *  - @c globalScore(G, partition) — quality of a whole partition.
      *  - @c evaluate_move(...) — incremental gain of moving a node between communities.
+     *  - @c gain_error(...) — bound on the rounding error of that gain (see @ref kGainError).
      *  - @c update(...) — commit of an accepted move to the accumulators.
      *
      * Enforcing the interface this way enables full inlining of the measure
@@ -252,8 +254,24 @@ namespace Milano {
         { measure.localScore(G, com) }                                                          -> core::ConvertibleTo<double>;
         { measure.globalScore(G, partition) }                                                   -> core::ConvertibleTo<double>;
         { measure.evaluate_move(u, old_com, new_com, degree_u, wt_old, wt_new, self_loop_u) }   -> core::ConvertibleTo<double>;
+        { measure.gain_error(old_com, new_com, degree_u) }                                      -> core::ConvertibleTo<double>;
         { measure.update(u, old_com, new_com, degree_u, wt_old, wt_new, self_loop_u, gain) }    -> core::SameAs<void>;
     };
+
+    /**
+     * @brief Constant of the bound on the rounding error of a computed gain.
+     *
+     * @details
+     * A gain is (value of the two communities after the move) − (value before).
+     * With exact weight sums (integer weights), the computed value of a
+     * community differs from the exact one by at most 4.5·ε·T, where T bounds its
+     * terms (ε = 2^-52): 2w/s ≤ 1 and s/S ≤ 1 carry at most three roundings, the
+     * density factor (s/S)^α at most four. T grows with the strength, so the
+     * four values and the three additions of a move stay within
+     * 11·ε·(T(old community) + T(new community with the vertex)); 16 leaves a
+     * margin. Each measure gives its T in @c gain_error.
+     */
+    inline constexpr double kGainError = 16.0 * std::numeric_limits<double>::epsilon();
 
     /**
      * @concept HasMoveSource
@@ -498,6 +516,24 @@ namespace Milano {
         }
         
         /**
+         * @brief Bound on the rounding error of @ref evaluate_move (see @ref kGainError):
+         *        a computed gain above it is a true gain.
+         * @param old_com Community the vertex leaves.
+         * @param new_com Community the vertex enters.
+         * @param degree_u Strength of the vertex.
+         */
+        [[nodiscard]] inline double gain_error(std::uint64_t old_com, std::uint64_t new_com, double degree_u) const {
+            if (m_ == 0.0) return 0.0;
+            // Terms of community_value: e_c/m <= q and gamma·q², with q = a_c/2m.
+            const auto terms = [this](double a_c) {
+                const double q = a_c / (2.0 * m_);
+                return q + resolution_ * (q * q);
+            };
+            return kGainError * (terms(relaxed_load(Stot_[old_com]))
+                                 + terms(relaxed_load(Stot_[new_com]) + degree_u));
+        }
+
+        /**
          * @brief Commits an accepted move to the incremental accumulators.
          *
          * @details
@@ -702,6 +738,18 @@ namespace Milano {
             return (new_A_score + new_B_score) - (old_A_score + old_B_score);
         }
         
+        /**
+         * @brief Bound on the rounding error of @ref evaluate_move (see @ref kGainError):
+         *        a computed gain above it is a true gain.
+         * @param old_com Community the vertex leaves.
+         * @param new_com Community the vertex enters.
+         * @param degree_u Strength of the vertex.
+         */
+        [[nodiscard]] inline double gain_error([[maybe_unused]] std::uint64_t old_com, [[maybe_unused]] std::uint64_t new_com,
+                                               [[maybe_unused]] double degree_u) const {
+            return 2.0 * kGainError;   // the terms of community_value are at most 1
+        }
+
         /**
          * @brief Commits an accepted move to the incremental accumulators (w_in, s_tot).
          * @param u Vertex moved (unused).
@@ -912,6 +960,18 @@ namespace Milano {
             return (new_A_score + new_B_score) - (old_A_score + old_B_score);
         }
         
+        /**
+         * @brief Bound on the rounding error of @ref evaluate_move (see @ref kGainError):
+         *        a computed gain above it is a true gain.
+         * @param old_com Community the vertex leaves.
+         * @param new_com Community the vertex enters.
+         * @param degree_u Strength of the vertex.
+         */
+        [[nodiscard]] inline double gain_error([[maybe_unused]] std::uint64_t old_com, [[maybe_unused]] std::uint64_t new_com,
+                                               [[maybe_unused]] double degree_u) const {
+            return 2.0 * kGainError;   // the terms of community_value are at most 1
+        }
+
         /**
          * @brief Commits an accepted move to the incremental accumulators (w_in, s_tot).
          * @param u Vertex moved (unused).
@@ -1214,6 +1274,23 @@ namespace Milano {
                                       new_com, degree_u, wt_new, self_loop_u);
         }
         
+        /**
+         * @brief Bound on the rounding error of @ref evaluate_move (see @ref kGainError):
+         *        a computed gain above it is a true gain.
+         * @param old_com Community the vertex leaves.
+         * @param new_com Community the vertex enters.
+         * @param degree_u Strength of the vertex.
+         */
+        [[nodiscard]] inline double gain_error(std::uint64_t old_com, std::uint64_t new_com, double degree_u) const {
+            // The terms of community_value are at most the density factor (s_tot/S)^α.
+            const auto terms = [this](double s_tot) {
+                return (alpha_density_ == 0.0) ? 1.0
+                     : density_table_.density(s_tot, inv_total_graph_strength_, alpha_density_);
+            };
+            return kGainError * (terms(relaxed_load(com_[old_com].tot))
+                                 + terms(relaxed_load(com_[new_com].tot) + degree_u));
+        }
+
         /**
          * @brief Commits an accepted move to the incremental accumulators (w_in, s_tot).
          * @param u Vertex moved (unused).

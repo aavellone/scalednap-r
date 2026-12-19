@@ -43,16 +43,17 @@
 
 # Vertex identifiers as character strings. Whole numbers are written in full:
 # as.character(1e5) is "1e+05" while as.character(100000L) is "100000", so the
-# same vertex would get two names.
+# same vertex would get two names. Strings are converted to UTF-8, because the C++
+# code compares their bytes: the same name may come in two encodings.
 .as_label <- function(x) {
-  if (is.character(x)) return(x)
+  if (is.character(x)) return(enc2utf8(x))
   if (is.numeric(x) && !is.object(x)) {
     out <- as.character(x)
     whole <- is.finite(x) & x == round(x) & abs(x) < 2^53
     out[whole] <- sprintf("%.0f", x[whole] + 0)
     return(out)
   }
-  as.character(x)
+  enc2utf8(as.character(x))
 }
 
 # Validates vertices, edges and weights and returns them in the form the C++

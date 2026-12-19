@@ -74,6 +74,22 @@ test_that("integer and double identifiers name the same vertices", {
   expect_identical(unname(chr$membership), ref$membership)
 })
 
+test_that("the same name in two encodings is the same vertex", {
+  utf8 <- c("\u00e9", "b", "c")
+  latin1 <- iconv(utf8, "UTF-8", "latin1")
+  ref <- cluster_milano(utf8, edge_list = cbind(utf8[1:2], utf8[2:3]), seed = 1)
+  expect_identical(cluster_milano(utf8, edge_list = cbind(latin1[1:2], latin1[2:3]), seed = 1),
+                   ref)
+  expect_identical(cluster_milano(latin1, edge_list = cbind(utf8[1:2], utf8[2:3]), seed = 1),
+                   ref)
+})
+
+test_that("numbers too large for an integer are an error", {
+  expect_error(cluster_milano(i_vertex, edge_list = i_el, n_restarts = Inf), "n_restarts")
+  expect_error(cluster_milano(i_vertex, edge_list = i_el, max_level = Inf), "max_level")
+  expect_error(cluster_milano(i_vertex, edge_list = i_el, num_threads = 3e9), "num_threads")
+})
+
 test_that("a two-column data frame is accepted as edge list", {
   ref <- cluster_milano(letters[1:7], edge_list = matrix(letters[i_el], ncol = 2), seed = 1)
   df <- data.frame(from = letters[i_el[, 1]], to = factor(letters[i_el[, 2]]))

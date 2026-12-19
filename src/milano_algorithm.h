@@ -414,6 +414,7 @@ inline MoveNodeResult move_node_impl(
                                bool split,
                                bool check_all,
                                bool exact_sums,
+                               double tie_factor,
                                Labels& node2com)
 {
     constexpr bool hogwild = std::is_same_v<Labels, std::vector<std::atomic<std::uint64_t>>>;
@@ -470,12 +471,13 @@ inline MoveNodeResult move_node_impl(
     // Connectivity (see @p split): lost[c] is set when a vertex leaves
     // community c, so that only those communities are checked. After a split
     // the sweeps visit only the flagged vertices (pruning turns on if it was
-    // off) and, in the Hogwild! mode, run on one thread.
+    // off) and, in the Hogwild! mode, run on one thread, as they do from the
+    // start when the ties are rejected (see @p tie_factor).
     std::vector<std::atomic<std::uint8_t>> lost(split ? inner_partition.size() : 0);
     SplitScratch split_scratch;
     bool check_all_now = check_all;
     bool pruning       = prune;
-    [[maybe_unused]] bool one_worker = false;   // read only in the Hogwild! mode
+    [[maybe_unused]] bool one_worker = tie_factor > 0.0;   // read only in the Hogwild! mode
     std::uint64_t split_pieces = 0;
 
     // Termination (see moveNode, "Termination"): the score recomputed from
@@ -617,6 +619,9 @@ inline MoveNodeResult move_node_impl(
                                 double gain   = gain_of(nbr_com, wt_new);
                             
                                 if (gain - best_gain > threshold) {
+                                    // Ties rejected: the gain must exceed its own rounding error.
+                                    if (tie_factor > 0.0
+                                        && !(gain > tie_factor * measure.gain_error(old_com, nbr_com, degree))) continue;
                                     best_com    = nbr_com;
                                     best_gain   = gain;
                                     best_wt_new = wt_new;
@@ -653,7 +658,8 @@ inline MoveNodeResult move_node_impl(
                 };
             
                 // Launch the threads and wait for all of them to finish. After a
-                // split one worker runs in this thread: it is the only writer, so
+                // split, or when the ties are rejected, one worker runs in this
+                // thread: it is the only writer, so
                 // every move sees the current state and raises the score, as in
                 // the sequential mode (the sweeps then visit few vertices).
                 if (one_worker) {
@@ -718,6 +724,9 @@ inline MoveNodeResult move_node_impl(
                         double gain   = gain_of(nbr_com, wt_new);
                     
                         if (gain - best_gain > threshold) {
+                            // Ties rejected: the gain must exceed its own rounding error.
+                            if (tie_factor > 0.0
+                                && !(gain > tie_factor * measure.gain_error(old_com, nbr_com, degree))) continue;
                             best_com    = nbr_com;
                             best_gain   = gain;
                             best_wt_new = wt_new;
@@ -940,6 +949,14 @@ inline MoveNodeResult move_node_impl(
  *                             that moved something the sweeps go on only if
  *                             the score recomputed from scratch increased
  *                             (always so in the Hogwild! mode).
+ * @param tie_factor           If > 0 the ties are rejected: a move must gain
+ *                             more than @p tie_factor times the rounding error
+ *                             of its gain (`gain_error` of the measure), and
+ *                             the sweeps run on one thread, so that with
+ *                             integer weights every move truly raises the
+ *                             score. Default 0: a positive computed gain is
+ *                             enough, and may be a tie seen as positive by
+ *                             rounding (see `milano_communities`, "Termination").
  *
  * @return MoveNodeResult  Improvement flag (a node moved or a community was
  *                         split), sweep counter, number of split pieces and,
@@ -963,7 +980,8 @@ inline MoveNodeResult moveNode(
                                bool prune = false,
                                bool split = false,
                                bool check_all = false,
-                               bool exact_sums = false)
+                               bool exact_sums = false,
+                               double tie_factor = 0.0)
 {
     // Contract check: the parallel mode requires AtomicDouble.
     if (num_threads > 1 && !MeasureType::is_parallel_safe) {
@@ -985,18 +1003,18 @@ inline MoveNodeResult moveNode(
     if (num_threads > 1) {
         std::vector<std::atomic<std::uint64_t>> node2com(num_nodes);
         return detail::move_node_impl(ctx, measure, inner_partition, threshold, max_level, rng,
-                                      num_threads, chunk_size, prune, split, check_all, exact_sums, node2com);
+                                      num_threads, chunk_size, prune, split, check_all, exact_sums, tie_factor, node2com);
     }
     // Sequential: plain labels, 32-bit whenever every label (< number of
     // starting communities) fits.
     if (inner_partition.size() <= (std::uint64_t{1} << 32)) {
         std::vector<std::uint32_t> node2com(num_nodes, 0);
         return detail::move_node_impl(ctx, measure, inner_partition, threshold, max_level, rng,
-                                      num_threads, chunk_size, prune, split, check_all, exact_sums, node2com);
+                                      num_threads, chunk_size, prune, split, check_all, exact_sums, tie_factor, node2com);
     }
     std::vector<std::uint64_t> node2com(num_nodes, 0);
     return detail::move_node_impl(ctx, measure, inner_partition, threshold, max_level, rng,
-                                  num_threads, chunk_size, prune, split, check_all, exact_sums, node2com);
+                                  num_threads, chunk_size, prune, split, check_all, exact_sums, tie_factor, node2com);
 }
 
 // =========================================================================
@@ -1364,6 +1382,7 @@ inline ContractedLevel contract_level(const GraphContext& cur,
  *                          community (a starting partition given by the caller
  *                          may not be connected).
  * @param exact_sums        See `contract_level`.
+ * @param tie_factor        See `moveNode`.
  * @param trace_prefix      Prefix of the level names written by `trace_level`.
  * @param sweeps            Out: the sweeps of every `moveNode` call are appended.
  * @param split_pieces      Out: the communities created by the splits are added.
@@ -1384,6 +1403,7 @@ inline bool run_levels(const GraphContext& ctx0,
                        bool prune_level0,
                        bool check_all_level0,
                        bool exact_sums,
+                       double tie_factor,
                        const std::string& trace_prefix,
                        std::vector<std::uint64_t>& sweeps,
                        std::uint64_t& split_pieces)
@@ -1401,7 +1421,7 @@ inline bool run_levels(const GraphContext& ctx0,
     }
     MoveNodeResult level_result = moveNode(ctx0, measure, partition, threshold, max_level,
                                            rng, num_threads, chunk_size, prune_level0,
-                                           /*split=*/true, check_all_level0, exact_sums);
+                                           /*split=*/true, check_all_level0, exact_sums, tie_factor);
     if (level_result.improvement)
         partition = regroup_identity(level_result.node2com, level_result.num_communities);
     else
@@ -1438,7 +1458,7 @@ inline bool run_levels(const GraphContext& ctx0,
         const FlatPartition singletons = FlatPartition::singletons(n_super);
         level_result = moveNode(ctx, measure, singletons, threshold, max_level,
                                 rng, num_threads, chunk_size, /*prune=*/false, /*split=*/true,
-                                /*check_all=*/false, exact_sums);
+                                /*check_all=*/false, exact_sums, tie_factor);
         if (level_result.improvement)
             partition = regroup(level_result.node2com, level_result.num_communities, partition);
         sweeps.push_back(level_result.while_iterations);
@@ -1495,8 +1515,10 @@ inline bool run_levels(const GraphContext& ctx0,
  * In the last iteration a full sweep of level 0 visited every vertex and moved
  * none, and no community needed a split. Hence the returned partition is a
  * **local optimum with respect to moving one vertex** into a neighbouring
- * community (no such move gains more than `threshold`) and **every community
- * is connected**; so are the communities of every level, in every iteration.
+ * community (no such move gains more than `threshold`, or than the rounding
+ * error of its gain when the ties are rejected, see Termination) and **every
+ * community is connected**; so are the communities of every level, in every
+ * iteration.
  * The local optimum follows from the stopping rule itself and holds for any
  * `max_level` (the stop needs a sweep without moves, not a converged call);
  * connectivity holds for any `max_level` because the check follows the
@@ -1527,13 +1549,25 @@ inline bool run_levels(const GraphContext& ctx0,
  *    the call stops there (the partition is connected).
  *  - Levels: a new level only if the last one has fewer communities than
  *    super-nodes.
- *  - Iterations: another one only if the global score strictly increased,
- *    otherwise the previous partition is returned.
+ *  - Iterations: they go on while the global score strictly increases. When
+ *    it does not, the iteration made ties, that is moves whose gain is positive
+ *    only by rounding. The previous partition is taken back (it may still admit
+ *    a true improvement: no sweep without moves has certified it) and the
+ *    iterations go on from it with the **ties rejected**: a move must gain more
+ *    than the rounding error of its gain (`gain_error` of the measure). With
+ *    integer weights such a move raises the exact score, and neither a split
+ *    nor a contraction lowers it, so no partition comes back and the score
+ *    needs no other check. With non-integer weights the accumulators carry
+ *    their own rounding, so the score is still checked, and each time it does
+ *    not increase the tolerance is multiplied by 1024: after a few times no
+ *    move can exceed it. Either way the last iteration is one that moves
+ *    nothing. If the previous partition was already a local optimum, it is
+ *    the one returned.
  * In the Hogwild! mode a stale read can accept a move that lowers the score,
  * so the sweeps are checked as with non-integer weights, whatever the weights
  * (the score must strictly increase at the sweeps 2, 4, 8, ...); the splits,
- * levels and iterations are checked as above. It is an approximate mode: the
- * local-optimum certificate is not issued there.
+ * levels and iterations are checked as above. When the ties are rejected the
+ * sweeps run on one thread, so the last iteration is exact there too.
  *
  * ### Cost (HPC)
  * The first iteration costs the multi-level algorithm plus the connectivity
@@ -1648,9 +1682,11 @@ inline MilanoResult milano_communities(
     std::vector<std::uint64_t> levels_per_iteration;   // moveNode calls of each iteration
     std::uint64_t split_pieces = 0;                    // communities created by the splits
 
-    // Score and partition of the previous iteration (see Termination).
+    // Score and partition of the previous iteration, and ties accepted (0) or
+    // rejected (> 0, see moveNode); see Termination.
     double last_score = -std::numeric_limits<double>::infinity();
     FlatPartition last_partition;
+    double tie_factor = 0.0;
 
     for (std::size_t iter = 0;; ++iter) {
         const std::size_t calls_before = iterations_history.size();
@@ -1662,7 +1698,7 @@ inline MilanoResult milano_communities(
                                               rng, num_threads, chunk_size,
                                               /*prune_level0=*/iter > 0,
                                               /*check_all_level0=*/iter == 0 && !initial_membership.empty(),
-                                              exact_sums,
+                                              exact_sums, tie_factor,
                                               iter == 0 ? std::string{} : "it" + std::to_string(iter + 1) + ".",
                                               iterations_history, split_pieces);
         levels_per_iteration.push_back(iterations_history.size() - calls_before);
@@ -1681,12 +1717,18 @@ inline MilanoResult milano_communities(
         // Fixed point: this iteration changed nothing.
         if (!moved && !split) break;
 
-        // Termination: another iteration only if the score strictly
-        // increased; otherwise the previous partition is returned.
+        // Termination: if the score did not strictly increase, some moves
+        // were ties accepted by rounding. No sweep without moves has certified
+        // the previous partition, so it is taken back and the iterations go on
+        // from it without ties. With integer weights every move then truly
+        // raises the score, whatever the rounding of the sum, and this happens
+        // once; otherwise the tolerance grows each time it happens again.
         const double score = measure.globalScore(G, partition);
-        if (!(score > last_score)) {
-            if (iter > 0) partition = std::move(last_partition);
-            break;
+        if (!(score > last_score) && !(exact_sums && tie_factor > 0.0)) {
+            if (iter == 0) break;   // the score is not a number
+            partition  = last_partition;
+            tie_factor = (tie_factor == 0.0) ? 1.0 : 1024.0 * tie_factor;
+            continue;
         }
         last_score     = score;
         last_partition = partition;
