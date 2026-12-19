@@ -78,6 +78,7 @@ clusters; with \code{H0 = 1} it is the modularity.
 
 \strong{Graph.} The graph is undirected and simple: each edge is listed once,
 in either direction, and a repeated edge is an error. Self-loops are ignored.
+The sum of the edge weights must be between 1e-300 and 1e300.
 }
 \examples{
 library(scalednap)

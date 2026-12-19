@@ -32,6 +32,7 @@
 #'
 #' \strong{Graph.} The graph is undirected and simple: each edge is listed once,
 #' in either direction, and a repeated edge is an error. Self-loops are ignored.
+#' The sum of the edge weights must be between 1e-300 and 1e300.
 #'
 #' @return Numeric scalar: the persistence probability when \code{H0 = NULL},
 #'         the null-adjusted persistence (NAP) when \code{H0 = 0},

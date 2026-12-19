@@ -36,6 +36,7 @@
 #'
 #' \strong{Graph.} The graph is undirected and simple: each edge is listed once,
 #' in either direction, and a repeated edge is an error. Self-loops are ignored.
+#' The sum of the edge weights must be between 1e-300 and 1e300.
 #'
 #' \strong{Algorithm.} The move-node phase moves single vertices into neighbouring communities
 #' while the gain exceeds the threshold (\code{tol}); then every community

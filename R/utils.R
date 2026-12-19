@@ -32,11 +32,6 @@
   if (...length() == 0L) return(invisible(NULL))
   nms <- names(list(...))
   if (is.null(nms)) nms <- rep("", ...length())
-  removed <- intersect(nms, c("final_pass", "max_final_rounds"))
-  if (length(removed) > 0L) {
-    stop(paste(removed, collapse = ", "),
-         " no longer exist: cluster_milano always runs to the fixed point.", call. = FALSE)
-  }
   nms[nms == ""] <- "<unnamed>"
   stop("unused argument(s): ", paste(nms, collapse = ", "), ".", call. = FALSE)
 }
@@ -97,6 +92,11 @@
     }
     if (!is.numeric(weights) || any(!is.finite(weights)) || any(weights <= 0)) {
       stop("weights must be positive finite values.", call. = FALSE)
+    }
+    # Beyond these bounds the strengths, their sum or its inverse leave the range
+    # of double precision.
+    if (n_edges > 0L && !(sum(weights) >= 1e-300 && sum(weights) <= 1e300)) {
+      stop("the sum of the weights must be between 1e-300 and 1e300: rescale them.", call. = FALSE)
     }
   }
 

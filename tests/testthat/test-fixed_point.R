@@ -1,7 +1,7 @@
 # cluster_milano runs the multi-level pass to its fixed point: the result is a
 # local optimum for single-vertex moves into a neighbouring community, its
-# communities are connected, the iteration bookkeeping is consistent, the run is
-# reproducible, and the removed final_pass / max_final_rounds are rejected.
+# communities are connected, the iteration bookkeeping is consistent and the run
+# is reproducible.
 
 # Planted partition: 4 groups of 20 vertices, p_in = 0.3, p_out = 0.08.
 # The RNG state of the caller is restored on exit.
@@ -131,12 +131,4 @@ test_that("the fixed point is reproducible for a fixed seed", {
   expect_identical(r3$membership, r1$membership)
   expect_identical(r3$score, r1$score)
   expect_identical(r3$levels_per_iteration, r1$levels_per_iteration)
-})
-
-test_that("the removed final_pass and max_final_rounds are rejected", {
-  g <- fp_graph()
-  expect_error(cluster_milano(g$v, edge_list = g$el, H0 = 0.9, seed = 1L, final_pass = TRUE),
-               "final_pass")
-  expect_error(cluster_milano(g$v, edge_list = g$el, H0 = 0.9, seed = 1L, max_final_rounds = 2L),
-               "max_final_rounds")
 })

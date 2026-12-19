@@ -17,7 +17,7 @@
   documentation of version 1.0.0 wrongly described it as the maximum number of
   aggregation levels.
 * Edge weights must be finite and positive: zero, negative, infinite and
-  missing weights are an error.
+  missing weights are an error. Their sum must be between 1e-300 and 1e300.
 * The `igraph` methods have the argument `weights`, which prevails over the edge
   attribute `weight`. In version 1.0.0 it was silently ignored.
 * An unknown argument is an error; it was silently ignored.

@@ -30,3 +30,28 @@ test_that("the compiled engine rejects invalid weights too", {
                  "finite numbers > 0")
   }
 })
+
+test_that("weights beyond the range of double precision are rejected", {
+  el <- w_edges()
+  mem <- c(1, 1, 1, 2, 2, 2)
+  for (w in list(rep(1e308, 7), rep(1e300, 7), rep(1e-310, 7), rep(1e-302, 7))) {
+    expect_error(cluster_milano(w_vertex, edge_list = el, weights = w, seed = 1),
+                 "between 1e-300 and 1e300")
+    expect_error(global_persistence(w_vertex, edge_list = el, weights = w, membership = mem),
+                 "between 1e-300 and 1e300")
+    expect_error(local_persistence(w_vertex, edge_list = el, weights = w, cluster = mem - 1),
+                 "between 1e-300 and 1e300")
+  }
+})
+
+test_that("the result does not depend on the scale of the weights", {
+  el <- w_edges()
+  for (H0 in list(NULL, 0, 0.5, 1)) {
+    ref <- cluster_milano(w_vertex, edge_list = el, H0 = H0, seed = 1)
+    for (scale in c(2^-990, 2^990)) {
+      res <- cluster_milano(w_vertex, edge_list = el, weights = rep(scale, 7), H0 = H0, seed = 1)
+      expect_identical(res$membership, ref$membership)
+      expect_equal(res$score, ref$score)
+    }
+  }
+})
