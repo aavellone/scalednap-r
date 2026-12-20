@@ -3,7 +3,7 @@
  * @brief Quality measures (objective functions) for the Milano community-detection framework.
  *
  * @details
- * Adapted for the CSR-based UGraph interface (EdgeSpan / Edge{dst,wt}).
+ * Adapted for the CSR-based UGraph interface (EdgeRange / Edge{dst,wt}).
  * Supports both Sequential Execution (Zero-Cost Abstraction) and
  * Lock-Free Asynchronous Execution via AtomicDouble template injection.
  *
@@ -18,6 +18,12 @@
  * @ref IsCommunityMeasure concept: @c init_graph, @c start_level, @c localScore,
  * @c globalScore, @c evaluate_move and @c update. The local-search core
  * (see milano_algorithm.h) accepts any type satisfying that concept.
+ *
+ * A measure may also expose the optional fast path @ref HasMoveSource, used by
+ * moveNode through @ref VertexMoveGain: the source-side terms of the gain are
+ * computed once per vertex instead of once per candidate. The sNAP measure does,
+ * and in sequential mode it also caches the current score of every community, so
+ * a candidate costs one power instead of four (results are bit-identical).
  *
  * ### Measures
  *  1. @ref ModularityMeasure — classic Newman–Girvan modularity.
@@ -42,13 +48,16 @@
 
 #include <vector>
 #include <cmath>
+#include <iomanip>
+#include <sstream>
 #include <algorithm>
-#include <concepts>
+#include <limits>
 #include <stdexcept>
 #include <atomic>
 #include <type_traits>
 #include "grafi.h"
 #include "milano_types.h"
+#include "snap_kernel.h"   // shared Scaled-NAP kernel (single source of truth)
 
 namespace Milano {
     
@@ -109,14 +118,19 @@ namespace Milano {
     
     /**
      * @brief Adds @p amount to a weight accumulator, atomically (relaxed) iff AtomicDouble.
-     * @tparam T Either @c double (direct @c +=) or @c AtomicDouble (relaxed @c fetch_add).
+     * @tparam T Either @c double (direct @c +=) or @c AtomicDouble (relaxed atomic addition).
      * @param x Accumulator to update in place.
      * @param amount Quantity to add (may be negative).
+     * @details The atomic addition is the compare-and-exchange loop to which
+     *          compilers translate @c fetch_add on a @c double. It is written out
+     *          because the macOS standard libraries in use on CRAN do not provide
+     *          that member for floating-point types.
      */
     template <typename T>
     inline void relaxed_add(T& x, double amount) noexcept {
         if constexpr (std::is_same_v<T, AtomicDouble>) {
-            x.val.fetch_add(amount, std::memory_order_relaxed);
+            double old = x.val.load(std::memory_order_relaxed);
+            while (!x.val.compare_exchange_weak(old, old + amount, std::memory_order_relaxed)) {}
         } else {
             x += amount;
         }
@@ -144,7 +158,9 @@ namespace Milano {
     /**
      * @brief Builds the node→community lookup table from a partition, in O(V).
      *
-     * @param partition Vector of communities; @c partition[c] lists the vertices of community @c c.
+     * @param partition Communities: a @c Partition or any type with @c size() and
+     *                  @c operator[] (e.g. Milano::FlatPartition); @c partition[c]
+     *                  lists the vertices of community @c c.
      * @param num_nodes Number of vertices (sizes the output table).
      * @return A vector @c node2com of length @p num_nodes with @c node2com[u] = community id of @c u.
      *
@@ -153,8 +169,9 @@ namespace Milano {
      *          score accumulation. Vertices not covered by @p partition keep the
      *          default community id 0.
      */
+    template <class PartitionLike>
     [[nodiscard]] inline std::vector<std::uint64_t>
-    BuildNode2Com(const Partition& partition, std::uint64_t num_nodes)
+    BuildNode2Com(const PartitionLike& partition, std::uint64_t num_nodes)
     {
         std::vector<std::uint64_t> node2com(num_nodes, 0);
         for (std::uint64_t c = 0; c < static_cast<std::uint64_t>(partition.size()); ++c)
@@ -209,10 +226,13 @@ namespace Milano {
      *  - @c is_parallel_safe — static @c bool flag, true iff safe under the
      *    lock-free asynchronous local search (i.e. @c WeightType == AtomicDouble).
      *  - @c init_graph(G) — one-shot graph-level initialisation.
-     *  - @c start_level(ctx, partition) — per-level accumulator initialisation.
+     *  - @c start_level(ctx, partition) — per-level accumulator initialisation;
+     *    a template on the partition type, since moveNode passes a
+     *    Milano::FlatPartition (the concept checks it with a @c Partition).
      *  - @c localScore(G, com) — quality of a single community.
      *  - @c globalScore(G, partition) — quality of a whole partition.
      *  - @c evaluate_move(...) — incremental gain of moving a node between communities.
+     *  - @c gain_error(...) — bound on the rounding error of that gain (see @ref kGainError).
      *  - @c update(...) — commit of an accepted move to the accumulators.
      *
      * Enforcing the interface this way enables full inlining of the measure
@@ -228,15 +248,97 @@ namespace Milano {
                                           std::uint64_t u, std::uint64_t old_com, std::uint64_t new_com,
                                           double degree_u, double wt_old, double wt_new, double self_loop_u, double gain)
     {
-        { T::is_parallel_safe }                                                                 -> std::convertible_to<bool>;
-        { measure.init_graph(G) }                                                               -> std::same_as<void>;
-        { measure.start_level(ctx, partition) }                                                 -> std::same_as<void>;
-        { measure.localScore(G, com) }                                                          -> std::convertible_to<double>;
-        { measure.globalScore(G, partition) }                                                   -> std::convertible_to<double>;
-        { measure.evaluate_move(u, old_com, new_com, degree_u, wt_old, wt_new, self_loop_u) }   -> std::convertible_to<double>;
-        { measure.update(u, old_com, new_com, degree_u, wt_old, wt_new, self_loop_u, gain) }    -> std::same_as<void>;
+        { T::is_parallel_safe }                                                                 -> core::ConvertibleTo<bool>;
+        { measure.init_graph(G) }                                                               -> core::SameAs<void>;
+        { measure.start_level(ctx, partition) }                                                 -> core::SameAs<void>;
+        { measure.localScore(G, com) }                                                          -> core::ConvertibleTo<double>;
+        { measure.globalScore(G, partition) }                                                   -> core::ConvertibleTo<double>;
+        { measure.evaluate_move(u, old_com, new_com, degree_u, wt_old, wt_new, self_loop_u) }   -> core::ConvertibleTo<double>;
+        { measure.gain_error(old_com, new_com, degree_u) }                                      -> core::ConvertibleTo<double>;
+        { measure.update(u, old_com, new_com, degree_u, wt_old, wt_new, self_loop_u, gain) }    -> core::SameAs<void>;
     };
-    
+
+    /**
+     * @brief Constant of the bound on the rounding error of a computed gain.
+     *
+     * @details
+     * A gain is (value of the two communities after the move) − (value before).
+     * With exact weight sums (integer weights), the computed value of a
+     * community differs from the exact one by at most 4.5·ε·T, where T bounds its
+     * terms (ε = 2^-52): 2w/s ≤ 1 and s/S ≤ 1 carry at most three roundings, the
+     * density factor (s/S)^α at most four. T grows with the strength, so the
+     * four values and the three additions of a move stay within
+     * 11·ε·(T(old community) + T(new community with the vertex)); 16 leaves a
+     * margin. Each measure gives its T in @c gain_error.
+     */
+    inline constexpr double kGainError = 16.0 * std::numeric_limits<double>::epsilon();
+
+    /**
+     * @concept HasMoveSource
+     * @brief Optional fast path of the move evaluation (HPC).
+     *
+     * @details
+     * The gain of moving @c u from community A to community B has terms that
+     * depend only on @c u and A (the score of A before and after @c u leaves) and
+     * terms that depend on B. moveNode evaluates every neighbouring community B of
+     * the same vertex, so the A terms can be computed once per vertex instead of
+     * once per candidate. A measure opts in by exposing
+     *  - a type @c MoveSource holding the A terms,
+     *  - @c move_source(old_com, degree_u, wt_old, self_loop_u) computing them,
+     *  - @c evaluate_move_from(src, new_com, degree_u, wt_new, self_loop_u),
+     * which must return, bit for bit, what @c evaluate_move returns for the same move.
+     */
+    template <typename T>
+    concept HasMoveSource = requires(const T& measure, const typename T::MoveSource& src,
+                                     std::uint64_t com, double degree_u, double wt, double self_loop_u)
+    {
+        { measure.move_source(com, degree_u, wt, self_loop_u) }             -> core::SameAs<typename T::MoveSource>;
+        { measure.evaluate_move_from(src, com, degree_u, wt, self_loop_u) } -> core::ConvertibleTo<double>;
+    };
+
+    namespace detail {
+        template <typename T> struct move_source_of { struct type {}; };
+        template <HasMoveSource T> struct move_source_of<T> { using type = typename T::MoveSource; };
+    }
+
+    /**
+     * @class VertexMoveGain
+     * @brief Gains of moving one vertex to each of its candidate communities.
+     *
+     * @details
+     * Built once per visited vertex. With a measure exposing @ref HasMoveSource the
+     * source-side terms are computed at the first candidate (a vertex with no
+     * candidate costs nothing) and reused for the others; otherwise every call
+     * forwards to @c evaluate_move. The gains are the same in both cases.
+     */
+    template <IsCommunityMeasure MeasureType>
+    class VertexMoveGain {
+    public:
+        VertexMoveGain(const MeasureType& measure, std::uint64_t u, std::uint64_t old_com,
+                       double degree_u, double wt_old, double self_loop_u) noexcept
+        : m_(measure), u_(u), old_com_(old_com), degree_(degree_u), wt_old_(wt_old), self_(self_loop_u) {}
+
+        /// @brief Gain of moving the vertex to @p new_com, with weight @p wt_new toward it.
+        [[nodiscard]] inline double operator()(std::uint64_t new_com, double wt_new) {
+            if constexpr (HasMoveSource<MeasureType>) {
+                if (!ready_) {
+                    src_   = m_.move_source(old_com_, degree_, wt_old_, self_);
+                    ready_ = true;
+                }
+                return m_.evaluate_move_from(src_, new_com, degree_, wt_new, self_);
+            } else {
+                return m_.evaluate_move(u_, old_com_, new_com, degree_, wt_old_, wt_new, self_);
+            }
+        }
+
+    private:
+        const MeasureType& m_;
+        std::uint64_t u_, old_com_;
+        double degree_, wt_old_, self_;
+        typename detail::move_source_of<MeasureType>::type src_{};
+        bool ready_ = false;
+    };
+
     // =========================================================================
     // MEASURE 1: CLASSIC MODULARITY
     // =========================================================================
@@ -253,8 +355,10 @@ namespace Milano {
      * total edge weight, and γ the resolution. With γ = 1 this is the standard
      * modularity of [Newman2004]; the resolution generalisation follows the
      * spectral/quality-function view of [Newman2006]. Incremental move evaluation
-     * keeps a running per-community total strength @c Stot_ so that
-     * @ref evaluate_move is O(1).
+     * keeps the internal weight @c Ein_ and the total strength @c Stot_ of each
+     * community, so that @ref evaluate_move is O(1). The gain of a move is the
+     * change of the two community values, (after) − (before), as for the other
+     * measures (see @ref evaluate_move).
      *
      * @see [Newman2004], [Newman2006]
      */
@@ -262,10 +366,19 @@ namespace Milano {
     class ModularityMeasure {
     private:
         double resolution_;                          ///< Resolution parameter γ (1.0 = classic modularity).
-        double m_{0.0}, inv_m_{0.0}, inv_2m2_res_{0.0}; ///< Cached m, 1/m and γ/(2m²).
+        double m_{0.0}, inv_m_{0.0};                 ///< Cached m and 1/m.
+        std::vector<WeightType> Ein_;                ///< Per-community internal weight e_c (incremental accumulator).
         std::vector<WeightType> Stot_;               ///< Per-community total strength (incremental accumulator).
         
     public:
+        /// @brief Value of one community: e_c/m − γ(a_c/2m)², 0 for an empty graph.
+        ///        The same expression as @ref localScore.
+        [[nodiscard]] inline double community_value(double e_c, double a_c) const {
+            if (m_ == 0.0) return 0.0;
+            const double q = a_c / (2.0 * m_);
+            return (e_c * inv_m_) - resolution_ * (q * q);   // q*q: the correctly rounded square
+        }
+
         /// @brief True iff the accumulators are atomic (safe for lock-free async local search).
         static constexpr bool is_parallel_safe = std::is_same_v<WeightType, AtomicDouble>;
         
@@ -282,22 +395,40 @@ namespace Milano {
          */
         void init_graph(const Graph& original_G) {
             m_ = original_G.TotalWeight();
-            if (m_ > 0.0) {
-                inv_m_       = 1.0 / m_;
-                inv_2m2_res_ = resolution_ / (2.0 * m_ * m_);
-            }
+            if (m_ > 0.0) inv_m_ = 1.0 / m_;
         }
         
         /**
-         * @brief Initialises the per-community strength totals for the current level.
+         * @brief Initialises the per-community accumulators for the current level.
          * @param ctx Per-level vertex statistics (degrees, self-loops, graph pointer).
-         * @param partition Current partition; @c Stot_[i] is filled with Σ degree over community i.
+         * @param partition Current partition; @c Ein_[i] and @c Stot_[i] get the
+         *        internal weight and the total strength of community i.
          */
-        void start_level(const GraphContext& ctx, const Partition& partition) {
+        template <class PartitionLike>
+        void start_level(const GraphContext& ctx, const PartitionLike& partition) {
+            start_level(ctx, partition, BuildNode2Com(partition, ctx.graph->Size()));
+        }
+
+        /// @brief start_level with the labels of @p partition given by the caller
+        ///        (see the density measure). Same result.
+        template <class PartitionLike, class Labels>
+        void start_level(const GraphContext& ctx, const PartitionLike& partition,
+                         const Labels& node2com) {
             std::uint64_t num_coms = partition.size();
+            Ein_.assign(num_coms, WeightType(0.0));
             Stot_.assign(num_coms, WeightType(0.0));
-            for (std::uint64_t i = 0; i < num_coms; ++i)
-                for (auto u : partition[i]) relaxed_add(Stot_[i], ctx.node_degrees[u]);
+            for (std::uint64_t i = 0; i < num_coms; ++i) {
+                if (partition[i].empty()) continue;
+                double e_c = 0.0, s_c = 0.0;
+                for (auto u : partition[i]) {
+                    s_c += ctx.node_degrees[u];
+                    e_c += ctx.self_loops[u];
+                    for (const auto& [v, wt] : ctx.graph->EdgesOf(u))
+                        if (node2com[v] == i) e_c += wt / 2.0;
+                }
+                relaxed_store(Ein_[i], e_c);
+                relaxed_store(Stot_[i], s_c);
+            }
         }
         
         /**
@@ -308,8 +439,9 @@ namespace Milano {
          * @note O(Σ deg(u)) over the community via a membership bitmap; intra-edges
          *       are counted once (each undirected edge contributes wt/2 from both ends).
          */
+        template <class Community>
         [[nodiscard]] double localScore(const Graph& original_G,
-                                        const std::vector<std::uint64_t>& com) const {
+                                        const Community& com) const {
             if (m_ == 0.0 || com.empty()) return 0.0;
             const std::uint64_t n = original_G.Size();
             
@@ -336,7 +468,8 @@ namespace Milano {
             }
             
             for (std::uint64_t u : touched) in_com[u] = false;   // touched-reset
-            return (e_c * inv_m_) - resolution_ * std::pow(a_c / (2.0 * m_), 2);
+            const double q = a_c / (2.0 * m_);
+            return (e_c * inv_m_) - resolution_ * (q * q);   // q*q: the correctly rounded square
         }
         
         /**
@@ -345,11 +478,12 @@ namespace Milano {
          * @param partition The partition to score.
          * @return Σ_c localScore(c).
          */
+        template <class PartitionLike>
         [[nodiscard]] double globalScore(const Graph& original_G,
-                                         const Partition& partition) const {
+                                         const PartitionLike& partition) const {
             if (m_ == 0.0) return 0.0;
             double q = 0.0;
-            for (const auto& com : partition) q += localScore(original_G, com);
+            for (std::size_t c = 0; c < partition.size(); ++c) q += localScore(original_G, partition[c]);
             return q;
         }
         
@@ -361,32 +495,51 @@ namespace Milano {
          * @param degree_u Weighted degree (strength) of @p u.
          * @param wt_old Edge weight from @p u to its current community (excluding @p u).
          * @param wt_new Edge weight from @p u to the destination community.
-         * @param self_loop_u Self-loop weight of @p u (unused for modularity).
-         * @return ΔQ of the move, computed in O(1) from the cached community strengths.
+         * @param self_loop_u Self-loop weight of @p u.
+         * @return ΔQ of the move, (value of the two communities after) − (before), in O(1).
          */
         [[nodiscard]] inline double evaluate_move(
                                                   [[maybe_unused]] std::uint64_t u,
                                                   std::uint64_t old_com, std::uint64_t new_com,
                                                   double degree_u, double wt_old, double wt_new,
-                                                  [[maybe_unused]] double self_loop_u) const
+                                                  double self_loop_u) const
         {
             if (m_ == 0.0) return 0.0;
-            double stot_old_res = relaxed_load(Stot_[old_com]) - degree_u;
-            double remove_cost  = -wt_old * inv_m_ + (stot_old_res * degree_u) * inv_2m2_res_;
-            double stot_new_res = relaxed_load(Stot_[new_com]);
-            double add_gain     =  wt_new * inv_m_ - (stot_new_res * degree_u) * inv_2m2_res_;
-            return remove_cost + add_gain;
+            const double e_old = relaxed_load(Ein_[old_com]), s_old = relaxed_load(Stot_[old_com]);
+            const double e_new = relaxed_load(Ein_[new_com]), s_new = relaxed_load(Stot_[new_com]);
+            const double before = community_value(e_old, s_old) + community_value(e_new, s_new);
+            const double after  = community_value(e_old - wt_old - self_loop_u, s_old - degree_u)
+                                + community_value(e_new + wt_new + self_loop_u, s_new + degree_u);
+            // (after) - (before): the reverse move gets exactly the opposite gain
+            // and a tie exactly 0, so a strict threshold cannot cycle.
+            return after - before;
         }
         
+        /**
+         * @brief Bound on the rounding error of @ref evaluate_move (see @ref kGainError):
+         *        a computed gain above it is a true gain.
+         * @param old_com Community the vertex leaves.
+         * @param new_com Community the vertex enters.
+         * @param degree_u Strength of the vertex.
+         */
+        [[nodiscard]] inline double gain_error(std::uint64_t old_com, std::uint64_t new_com, double degree_u) const {
+            if (m_ == 0.0) return 0.0;
+            // Terms of community_value: e_c/m <= q and gamma·q², with q = a_c/2m.
+            const auto terms = [this](double a_c) {
+                const double q = a_c / (2.0 * m_);
+                return q + resolution_ * (q * q);
+            };
+            return kGainError * (terms(relaxed_load(Stot_[old_com]))
+                                 + terms(relaxed_load(Stot_[new_com]) + degree_u));
+        }
+
         /**
          * @brief Commits an accepted move to the incremental accumulators.
          *
          * @details
-         * For modularity the per-community state is the single accumulator
-         * @c Stot_ (total strength of each community). Moving @p u out of
-         * @p old_com and into @p new_com transfers its weighted degree between
-         * the two totals; no other quantity needs updating, so the remaining
-         * parameters are accepted only to satisfy the uniform measure signature.
+         * Moving @p u out of @p old_com and into @p new_com transfers its weighted
+         * degree between the two totals and its edges (and self-loop) between
+         * the two internal weights.
          *
          * @param u           Vertex moved (not needed: the update is fully described
          *                    by @p degree_u and the two community ids).
@@ -394,19 +547,20 @@ namespace Milano {
          * @param new_com     Destination community id (its total strength increases).
          * @param degree_u    Weighted degree (strength) of @p u, moved from
          *                    @p old_com's total to @p new_com's.
-         * @param wt_old      Unused for modularity (uniform signature).
-         * @param wt_new      Unused for modularity (uniform signature).
-         * @param self_loop_u Unused for modularity (uniform signature).
-         * @param gain        Unused for modularity (uniform signature).
+         * @param wt_old      Weight to the old community (removed, with the self-loop).
+         * @param wt_new      Weight to the new community (added, with the self-loop).
+         * @param self_loop_u Self-loop weight of @p u.
+         * @param gain        Unused (uniform signature).
          */
         inline void update(
                            [[maybe_unused]] std::uint64_t u,
                            std::uint64_t old_com, std::uint64_t new_com,
-                           double degree_u,
-                           [[maybe_unused]] double wt_old, [[maybe_unused]] double wt_new,
-                           [[maybe_unused]] double self_loop_u, [[maybe_unused]] double gain)
+                           double degree_u, double wt_old, double wt_new,
+                           double self_loop_u, [[maybe_unused]] double gain)
         {
+            relaxed_add(Ein_[old_com], -(wt_old + self_loop_u));
             relaxed_add(Stot_[old_com], -degree_u);
+            relaxed_add(Ein_[new_com], wt_new + self_loop_u);
             relaxed_add(Stot_[new_com], degree_u);
         }
     };
@@ -438,6 +592,13 @@ namespace Milano {
     private:
         std::vector<WeightType> in_wt_;     ///< Per-community intra-community weight w_in.
         std::vector<WeightType> tot_str_;   ///< Per-community total strength s_tot.
+
+    public:
+        /// @brief Value of one community: 2·w_in/s_tot, 0 if s_tot ≤ 0 (as in @ref localScore).
+        [[nodiscard]] inline double community_value(double w_in, double s_tot) const {
+            return (s_tot > 0) ? (2.0 * w_in) / s_tot : 0.0;
+        }
+    private:
         
     public:
         /// @brief True iff the accumulators are atomic (safe for lock-free async local search).
@@ -459,12 +620,21 @@ namespace Milano {
          * @details Single pass over the CSR; intra-community edges are counted once
          *          (wt/2 from each endpoint) plus self-loops.
          */
-        void start_level(const GraphContext& ctx, const Partition& partition) {
+        template <class PartitionLike>
+        void start_level(const GraphContext& ctx, const PartitionLike& partition) {
+            start_level(ctx, partition, BuildNode2Com(partition, ctx.graph->Size()));
+        }
+
+        /// @brief start_level with the labels of @p partition given by the caller
+        ///        (node2com[u] = community of u, 0 for a node the partition does
+        ///        not cover, as BuildNode2Com builds them): moveNode passes the
+        ///        labels it has just built, so they are not built twice. Same result.
+        template <class PartitionLike, class Labels>
+        void start_level(const GraphContext& ctx, const PartitionLike& partition,
+                         const Labels& node2com) {
             std::uint64_t num_coms = partition.size();
             in_wt_.assign(num_coms, WeightType(0.0));
             tot_str_.assign(num_coms, WeightType(0.0));
-            
-            auto node2com = BuildNode2Com(partition, ctx.graph->Size());
             
             for (std::uint64_t i = 0; i < num_coms; ++i) {
                 if (partition[i].empty()) continue;
@@ -488,8 +658,9 @@ namespace Milano {
          * @note Computed directly from pairwise weights in O(|C|²) lookups; used for
          *       standalone scoring (the hot loop uses the incremental path instead).
          */
+        template <class Community>
         [[nodiscard]] double localScore(const Graph& original_G,
-                                        const std::vector<std::uint64_t>& C) const {
+                                        const Community& C) const {
             if (C.empty()) return 0.0;
             const std::uint64_t n = original_G.Size();
             
@@ -526,10 +697,11 @@ namespace Milano {
          * @param partition The partition to score.
          * @return Σ_c localScore(c).
          */
+        template <class PartitionLike>
         [[nodiscard]] double globalScore(const Graph& original_G,
-                                         const Partition& partition) const {
+                                         const PartitionLike& partition) const {
             double q = 0.0;
-            for (const auto& com : partition) q += localScore(original_G, com);
+            for (std::size_t c = 0; c < partition.size(); ++c) q += localScore(original_G, partition[c]);
             return q;
         }
         
@@ -555,20 +727,29 @@ namespace Milano {
             double in_new  = relaxed_load(in_wt_[new_com]);
             double tot_new = relaxed_load(tot_str_[new_com]);
             
-            double old_A_score = (tot_old > 0) ? (2.0 * in_old) / tot_old : 0.0;
-            double old_B_score = (tot_new > 0) ? (2.0 * in_new) / tot_new : 0.0;
+            double old_A_score = community_value(in_old, tot_old);
+            double old_B_score = community_value(in_new, tot_new);
             
-            double new_W_A    = in_old - wt_old - self_loop_u;
-            double new_S_A    = tot_old - degree_u;
-            double new_A_score = (new_S_A > 0) ? (2.0 * new_W_A) / new_S_A : 0.0;
+            double new_A_score = community_value(in_old - wt_old - self_loop_u, tot_old - degree_u);
+            double new_B_score = community_value(in_new + wt_new + self_loop_u, tot_new + degree_u);
             
-            double new_W_B    = in_new + wt_new + self_loop_u;
-            double new_S_B    = tot_new + degree_u;
-            double new_B_score = (new_S_B > 0) ? (2.0 * new_W_B) / new_S_B : 0.0;
-            
-            return - old_A_score - old_B_score + new_A_score + new_B_score;
+            // (after) - (before): the reverse move gets exactly the opposite gain
+            // and a tie exactly 0, so a strict threshold cannot cycle.
+            return (new_A_score + new_B_score) - (old_A_score + old_B_score);
         }
         
+        /**
+         * @brief Bound on the rounding error of @ref evaluate_move (see @ref kGainError):
+         *        a computed gain above it is a true gain.
+         * @param old_com Community the vertex leaves.
+         * @param new_com Community the vertex enters.
+         * @param degree_u Strength of the vertex.
+         */
+        [[nodiscard]] inline double gain_error([[maybe_unused]] std::uint64_t old_com, [[maybe_unused]] std::uint64_t new_com,
+                                               [[maybe_unused]] double degree_u) const {
+            return 2.0 * kGainError;   // the terms of community_value are at most 1
+        }
+
         /**
          * @brief Commits an accepted move to the incremental accumulators (w_in, s_tot).
          * @param u Vertex moved (unused).
@@ -635,6 +816,11 @@ namespace Milano {
         }
         
     public:
+        /// @brief Value of one community (see calc_cluster_score).
+        [[nodiscard]] inline double community_value(double w_in, double s_tot) const {
+            return calc_cluster_score(w_in, s_tot);
+        }
+
         /// @brief True iff the accumulators are atomic (safe for lock-free async local search).
         static constexpr bool is_parallel_safe = std::is_same_v<WeightType, AtomicDouble>;
         
@@ -658,12 +844,21 @@ namespace Milano {
          * @param partition Current partition.
          * @details Single CSR pass; intra-edges counted once (wt/2 per endpoint) plus self-loops.
          */
-        void start_level(const GraphContext& ctx, const Partition& partition) {
+        template <class PartitionLike>
+        void start_level(const GraphContext& ctx, const PartitionLike& partition) {
+            start_level(ctx, partition, BuildNode2Com(partition, ctx.graph->Size()));
+        }
+
+        /// @brief start_level with the labels of @p partition given by the caller
+        ///        (node2com[u] = community of u, 0 for a node the partition does
+        ///        not cover, as BuildNode2Com builds them): moveNode passes the
+        ///        labels it has just built, so they are not built twice. Same result.
+        template <class PartitionLike, class Labels>
+        void start_level(const GraphContext& ctx, const PartitionLike& partition,
+                         const Labels& node2com) {
             std::uint64_t num_coms = partition.size();
             in_wt_.assign(num_coms, WeightType(0.0));
             tot_str_.assign(num_coms, WeightType(0.0));
-            
-            auto node2com = BuildNode2Com(partition, ctx.graph->Size());
             
             for (std::uint64_t i = 0; i < num_coms; ++i) {
                 if (partition[i].empty()) continue;
@@ -686,8 +881,9 @@ namespace Milano {
          * @return calc_cluster_score(w_in, s_tot), or 0 for an empty community.
          * @note Computes w_in, s_tot directly from pairwise weights in O(|C|²) lookups.
          */
+        template <class Community>
         [[nodiscard]] double localScore(const Graph& original_G,
-                                        const std::vector<std::uint64_t>& C) const {
+                                        const Community& C) const {
             if (C.empty()) return 0.0;
             const std::uint64_t n = original_G.Size();
             
@@ -719,10 +915,11 @@ namespace Milano {
          * @param partition The partition to score.
          * @return Σ_c localScore(c).
          */
+        template <class PartitionLike>
         [[nodiscard]] double globalScore(const Graph& original_G,
-                                         const Partition& partition) const {
+                                         const PartitionLike& partition) const {
             double q = 0.0;
-            for (const auto& com : partition) q += localScore(original_G, com);
+            for (std::size_t c = 0; c < partition.size(); ++c) q += localScore(original_G, partition[c]);
             return q;
         }
         
@@ -758,9 +955,23 @@ namespace Milano {
             double new_S_B    = tot_new + degree_u;
             double new_B_score = calc_cluster_score(new_W_B, new_S_B);
             
-            return - old_A_score - old_B_score + new_A_score + new_B_score;
+            // (after) - (before): the reverse move gets exactly the opposite gain
+            // and a tie exactly 0, so a strict threshold cannot cycle.
+            return (new_A_score + new_B_score) - (old_A_score + old_B_score);
         }
         
+        /**
+         * @brief Bound on the rounding error of @ref evaluate_move (see @ref kGainError):
+         *        a computed gain above it is a true gain.
+         * @param old_com Community the vertex leaves.
+         * @param new_com Community the vertex enters.
+         * @param degree_u Strength of the vertex.
+         */
+        [[nodiscard]] inline double gain_error([[maybe_unused]] std::uint64_t old_com, [[maybe_unused]] std::uint64_t new_com,
+                                               [[maybe_unused]] double degree_u) const {
+            return 2.0 * kGainError;   // the terms of community_value are at most 1
+        }
+
         /**
          * @brief Commits an accepted move to the incremental accumulators (w_in, s_tot).
          * @param u Vertex moved (unused).
@@ -810,53 +1021,110 @@ namespace Milano {
     class PersistenceModularityDensityMeasure {
     private:
         double alpha_density_;                       ///< Density exponent α ∈ [0,1].
-        std::vector<WeightType> in_wt_;              ///< Per-community intra-community weight w_in.
-        std::vector<WeightType> tot_str_;            ///< Per-community total strength s_tot.
         double total_graph_strength_{0.0};           ///< S = 2m (total graph strength).
         double inv_total_graph_strength_{0.0};       ///< 1/S, cached.
-        
+
+        /// @brief Current scores are cached only in sequential mode: under Hogwild!
+        ///        a cache could not be kept consistent with the two accumulators
+        ///        without locks, so there the score is recomputed from them.
+        static constexpr bool cache_scores_ = !std::is_same_v<WeightType, AtomicDouble>;
+
+        /// @brief State of one community, kept together: a move reads w_in, s_tot
+        ///        and the cached score of the same community, so one record (one
+        ///        cache line in most cases) replaces three separate arrays.
+        struct ComState {
+            WeightType in{0.0};    ///< Intra-community weight w_in.
+            WeightType tot{0.0};   ///< Total strength s_tot.
+            double score{0.0};     ///< = calc_cluster_score(w_in, s_tot) (sequential only; unused under Hogwild!).
+        };
+        std::vector<ComState> com_;                  ///< Per-community state.
+        objkernel::DensityTable density_table_;      ///< Exact cache of (s_tot/S)^α for integer strengths.
+
         /**
          * @brief Community score: (persistence − penalty) · (s_tot/S)^α.
          * @param w_in Intra-community weight.
          * @param s_tot Total community strength.
          * @return The density-weighted score, or 0 if @p s_tot ≤ 0 or S ≤ 0.
+         * @details Delegates to the shared Scaled-NAP kernel (single source of
+         *          truth), with the density factor read from the table prepared
+         *          by @ref init_graph: equal bit for bit to computing it.
          */
         [[nodiscard]] inline double calc_cluster_score(double w_in, double s_tot) const {
-            if (s_tot <= 0 || total_graph_strength_ <= 0) return 0.0;
-            double p_score    = (2.0 * w_in) / s_tot;
-            double m_penalty  = s_tot * inv_total_graph_strength_;
-            double base_result = p_score - m_penalty;
-            double density    = std::pow(s_tot * inv_total_graph_strength_, alpha_density_);
-            return base_result * density;
+            return objkernel::snap_cluster_score(w_in, s_tot, inv_total_graph_strength_,
+                                                 alpha_density_, density_table_);
         }
-        
+
+        /**
+         * @brief Current score of community @p c, whose accumulators read @p w_in and @p s_tot.
+         * @details Sequential: the cached value, equal bit for bit to
+         *          calc_cluster_score(w_in, s_tot) because the cache is refreshed from
+         *          the stored accumulators whenever they change. Hogwild!: recomputed.
+         */
+        [[nodiscard]] inline double current_score(std::uint64_t c, double w_in, double s_tot) const {
+            if constexpr (cache_scores_) { (void)w_in; (void)s_tot; return com_[c].score; }
+            else return calc_cluster_score(w_in, s_tot);
+        }
+
+        /// @brief Refreshes the cached score of community @p c from its accumulators (sequential only).
+        inline void refresh_score(std::uint64_t c) {
+            if constexpr (cache_scores_)
+                com_[c].score = calc_cluster_score(relaxed_load(com_[c].in), relaxed_load(com_[c].tot));
+        }
+
     public:
+        /// @brief Value of one community (see calc_cluster_score).
+        [[nodiscard]] inline double community_value(double w_in, double s_tot) const {
+            return calc_cluster_score(w_in, s_tot);
+        }
+
+        /// @brief Asks the cache for the state of community @p c, which a move
+        ///        evaluation is about to read (used by moveNode's prefetch; no
+        ///        effect on the values).
+        inline void prefetch_community(std::uint64_t c) const noexcept {
+            core::prefetch(com_.data() + c);
+        }
+
+        /// @brief Source-side terms of a move (see @ref HasMoveSource): score of the
+        ///        current community before and after the vertex leaves it.
+        struct MoveSource {
+            double old_score{0.0};
+            double new_score{0.0};
+        };
+
         /// @brief True iff the accumulators are atomic (safe for lock-free async local search).
         static constexpr bool is_parallel_safe = std::is_same_v<WeightType, AtomicDouble>;
         
         /**
          * @brief Constructs the measure with a density exponent.
          * @param alpha_density Density exponent α ∈ [0,1].
-         * @throws std::runtime_error if @p alpha_density is outside [0,1].
+         * @throws std::runtime_error if @p alpha_density is outside [0,1]
+         *         or NaN (0 and 1 are accepted).
          */
         explicit PersistenceModularityDensityMeasure(double alpha_density = 0.5)
         : alpha_density_(alpha_density),
         total_graph_strength_(0.0),
         inv_total_graph_strength_(0.0)
         {
-            if (alpha_density_ < 0.0 || alpha_density_ > 1.0)
-                throw std::runtime_error(
-                                         "alpha_density must be strictly between 0.0 and 1.0");
+            // Written as !(in range) so that NaN, which fails every
+            // comparison, is rejected too.
+            if (!(alpha_density_ >= 0.0 && alpha_density_ <= 1.0)) {
+                std::ostringstream msg;
+                msg << "alpha_density must be in [0,1], got "
+                    << std::setprecision(17) << alpha_density_;
+                throw std::runtime_error(msg.str());
+            }
         }
         
         /**
-         * @brief Caches the total graph strength S = 2m and its inverse.
+         * @brief Caches the total graph strength S = 2m and its inverse, and
+         *        prepares the table of the density factor for that S.
          * @param original_G The full graph.
          */
         void init_graph(const Graph& original_G) {
             total_graph_strength_ = 2.0 * original_G.TotalWeight();
             if (total_graph_strength_ > 0)
                 inv_total_graph_strength_ = 1.0 / total_graph_strength_;
+            density_table_.reset(total_graph_strength_, inv_total_graph_strength_, alpha_density_);
         }
         
         /**
@@ -865,12 +1133,20 @@ namespace Milano {
          * @param partition Current partition.
          * @details Single CSR pass; intra-edges counted once (wt/2 per endpoint) plus self-loops.
          */
-        void start_level(const GraphContext& ctx, const Partition& partition) {
+        template <class PartitionLike>
+        void start_level(const GraphContext& ctx, const PartitionLike& partition) {
+            start_level(ctx, partition, BuildNode2Com(partition, ctx.graph->Size()));
+        }
+
+        /// @brief start_level with the labels of @p partition given by the caller
+        ///        (node2com[u] = community of u, 0 for a node the partition does
+        ///        not cover, as BuildNode2Com builds them): moveNode passes the
+        ///        labels it has just built, so they are not built twice. Same result.
+        template <class PartitionLike, class Labels>
+        void start_level(const GraphContext& ctx, const PartitionLike& partition,
+                         const Labels& node2com) {
             std::uint64_t num_coms = partition.size();
-            in_wt_.assign(num_coms, WeightType(0.0));
-            tot_str_.assign(num_coms, WeightType(0.0));
-            
-            auto node2com = BuildNode2Com(partition, ctx.graph->Size());
+            com_.assign(num_coms, ComState{});   // empty community: w_in = s_tot = score = 0
             
             for (std::uint64_t i = 0; i < num_coms; ++i) {
                 if (partition[i].empty()) continue;
@@ -881,11 +1157,12 @@ namespace Milano {
                     for (const auto& [v, wt] : ctx.graph->EdgesOf(u))
                         if (node2com[v] == i) e_c += wt / 2.0;
                 }
-                relaxed_store(in_wt_[i], e_c);
-                relaxed_store(tot_str_[i], s_c);
+                relaxed_store(com_[i].in, e_c);
+                relaxed_store(com_[i].tot, s_c);
+                refresh_score(i);
             }
         }
-        
+
         /**
          * @brief Density-weighted score of a single community.
          * @param original_G The graph.
@@ -893,8 +1170,9 @@ namespace Milano {
          * @return calc_cluster_score(w_in, s_tot), or 0 for an empty community.
          * @note Computes w_in, s_tot directly from pairwise weights in O(|C|²) lookups.
          */
+        template <class Community>
         [[nodiscard]] double localScore(const Graph& original_G,
-                                        const std::vector<std::uint64_t>& C) const {
+                                        const Community& C) const {
             if (C.empty()) return 0.0;
             const std::uint64_t n = original_G.Size();
             
@@ -926,11 +1204,53 @@ namespace Milano {
          * @param partition The partition to score.
          * @return Σ_c localScore(c).
          */
+        template <class PartitionLike>
         [[nodiscard]] double globalScore(const Graph& original_G,
-                                         const Partition& partition) const {
+                                         const PartitionLike& partition) const {
             double q = 0.0;
-            for (const auto& com : partition) q += localScore(original_G, com);
+            for (std::size_t c = 0; c < partition.size(); ++c) q += localScore(original_G, partition[c]);
             return q;
+        }
+        
+        /**
+         * @brief Source-side terms of moving a vertex out of @p old_com (fast path, see @ref HasMoveSource).
+         * @param old_com Source community id.
+         * @param degree_u Weighted degree (strength) of the vertex.
+         * @param wt_old Edge weight from the vertex to the rest of @p old_com.
+         * @param self_loop_u Self-loop weight of the vertex.
+         * @return Score of @p old_com now and after the vertex leaves it.
+         */
+        [[nodiscard]] inline MoveSource move_source(std::uint64_t old_com, double degree_u,
+                                                    double wt_old, double self_loop_u) const
+        {
+            const double in_old  = relaxed_load(com_[old_com].in);
+            const double tot_old = relaxed_load(com_[old_com].tot);
+            return { current_score(old_com, in_old, tot_old),
+                     calc_cluster_score(in_old - wt_old - self_loop_u, tot_old - degree_u) };
+        }
+        
+        /**
+         * @brief Gain of the move whose source-side terms are @p src (fast path).
+         * @param src Result of @ref move_source for the vertex.
+         * @param new_com Destination community id.
+         * @param degree_u Weighted degree (strength) of the vertex.
+         * @param wt_new Edge weight from the vertex to @p new_com.
+         * @param self_loop_u Self-loop weight of the vertex.
+         * @return The same value as @ref evaluate_move, bit for bit.
+         * @details In sequential mode the current scores come from the cache, so a
+         *          candidate costs one power (the score of @p new_com after the move)
+         *          instead of four.
+         */
+        [[nodiscard]] inline double evaluate_move_from(const MoveSource& src, std::uint64_t new_com,
+                                                       double degree_u, double wt_new, double self_loop_u) const
+        {
+            const double in_new  = relaxed_load(com_[new_com].in);
+            const double tot_new = relaxed_load(com_[new_com].tot);
+            const double old_B_score = current_score(new_com, in_new, tot_new);
+            const double new_B_score = calc_cluster_score(in_new + wt_new + self_loop_u, tot_new + degree_u);
+            // (after) - (before): the reverse move gets exactly the opposite gain
+            // and a tie exactly 0, so a strict threshold cannot cycle.
+            return (src.new_score + new_B_score) - (src.old_score + old_B_score);
         }
         
         /**
@@ -942,32 +1262,35 @@ namespace Milano {
          * @param wt_old Edge weight from @p u to the rest of its current community.
          * @param wt_new Edge weight from @p u to the destination community.
          * @param self_loop_u Self-loop weight of @p u.
-         * @return Change in the summed density-weighted community scores, in O(1).
+         * @return Change in the summed density-weighted community scores, in O(1):
+         *         − f(A) − f(B) + f(A∖u) + f(B∪u).
          */
         [[nodiscard]] inline double evaluate_move(
                                                   [[maybe_unused]] std::uint64_t u,
                                                   std::uint64_t old_com, std::uint64_t new_com,
                                                   double degree_u, double wt_old, double wt_new, double self_loop_u) const
         {
-            double in_old  = relaxed_load(in_wt_[old_com]);
-            double tot_old = relaxed_load(tot_str_[old_com]);
-            double in_new  = relaxed_load(in_wt_[new_com]);
-            double tot_new = relaxed_load(tot_str_[new_com]);
-            
-            double old_A_score = calc_cluster_score(in_old, tot_old);
-            double old_B_score = calc_cluster_score(in_new, tot_new);
-            
-            double new_W_A    = in_old - wt_old - self_loop_u;
-            double new_S_A    = tot_old - degree_u;
-            double new_A_score = calc_cluster_score(new_W_A, new_S_A);
-            
-            double new_W_B    = in_new + wt_new + self_loop_u;
-            double new_S_B    = tot_new + degree_u;
-            double new_B_score = calc_cluster_score(new_W_B, new_S_B);
-            
-            return - old_A_score - old_B_score + new_A_score + new_B_score;
+            return evaluate_move_from(move_source(old_com, degree_u, wt_old, self_loop_u),
+                                      new_com, degree_u, wt_new, self_loop_u);
         }
         
+        /**
+         * @brief Bound on the rounding error of @ref evaluate_move (see @ref kGainError):
+         *        a computed gain above it is a true gain.
+         * @param old_com Community the vertex leaves.
+         * @param new_com Community the vertex enters.
+         * @param degree_u Strength of the vertex.
+         */
+        [[nodiscard]] inline double gain_error(std::uint64_t old_com, std::uint64_t new_com, double degree_u) const {
+            // The terms of community_value are at most the density factor (s_tot/S)^α.
+            const auto terms = [this](double s_tot) {
+                return (alpha_density_ == 0.0) ? 1.0
+                     : density_table_.density(s_tot, inv_total_graph_strength_, alpha_density_);
+            };
+            return kGainError * (terms(relaxed_load(com_[old_com].tot))
+                                 + terms(relaxed_load(com_[new_com].tot) + degree_u));
+        }
+
         /**
          * @brief Commits an accepted move to the incremental accumulators (w_in, s_tot).
          * @param u Vertex moved (unused).
@@ -978,16 +1301,19 @@ namespace Milano {
          * @param wt_new Weight to the new community (added, with self-loop).
          * @param self_loop_u Self-loop weight of @p u.
          * @param gain Unused (uniform signature).
+         * @details In sequential mode also refreshes the two cached scores (two powers per move).
          */
         inline void update(
                            [[maybe_unused]] std::uint64_t u,
                            std::uint64_t old_com, std::uint64_t new_com,
                            double degree_u, double wt_old, double wt_new, double self_loop_u, [[maybe_unused]] double gain)
         {
-            relaxed_add(in_wt_[old_com], -(wt_old + self_loop_u));
-            relaxed_add(tot_str_[old_com], -degree_u);
-            relaxed_add(in_wt_[new_com], wt_new + self_loop_u);
-            relaxed_add(tot_str_[new_com], degree_u);
+            relaxed_add(com_[old_com].in, -(wt_old + self_loop_u));
+            relaxed_add(com_[old_com].tot, -degree_u);
+            relaxed_add(com_[new_com].in, wt_new + self_loop_u);
+            relaxed_add(com_[new_com].tot, degree_u);
+            refresh_score(old_com);
+            refresh_score(new_com);
         }
     };
     

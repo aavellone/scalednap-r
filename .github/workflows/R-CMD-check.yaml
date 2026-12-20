@@ -48,3 +48,62 @@ jobs:
         with:
           upload-snapshots: true
           build_args: 'c("--no-manual","--compact-vignettes=gs+qpdf")'
+
+  # The same check with the tools of the CRAN macOS machines that still build
+  # with the macOS 11.3 SDK: its standard library, which lacks much of C++20, and
+  # clang 15, the LLVM release on which their Apple clang 14.0.3 is based.
+  macos-old-sdk:
+    runs-on: macos-15
+
+    name: macOS 11.3 SDK, clang 15 (oldrel-1)
+
+    env:
+      GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
+      R_KEEP_PKG_SOURCE: yes
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: r-lib/actions/setup-pandoc@v2
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: 'oldrel-1'
+
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          extra-packages: any::rcmdcheck
+          needs: check
+
+      - name: Install the macOS 11.3 SDK and clang 15
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/sdk.tar.xz" https://github.com/phracker/MacOSX-SDKs/releases/download/11.3/MacOSX11.3.sdk.tar.xz
+          echo "cd4f08a75577145b8f05245a2975f7c81401d75e9535dcffbb879ee1deefcbf4  $RUNNER_TEMP/sdk.tar.xz" | shasum -a 256 -c -
+          tar -xf "$RUNNER_TEMP/sdk.tar.xz" -C "$RUNNER_TEMP"
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install --force-bottle llvm@15
+
+      - name: Compile with them
+        run: |
+          SDK="$RUNNER_TEMP/MacOSX11.3.sdk"
+          test -f "$SDK/usr/include/c++/v1/vector"
+          grep -m1 'define _LIBCPP_VERSION' "$SDK/usr/include/c++/v1/__config"
+          CXX="$(brew --prefix llvm@15)/bin/clang++"
+          "$CXX" --version
+          mkdir -p ~/.R
+          {
+            echo "CXX20 = $CXX -arch arm64 -isysroot $SDK -mmacosx-version-min=11.0 -nostdinc++ -isystem $SDK/usr/include/c++/v1"
+            echo "CXX20STD = -std=gnu++20"
+            echo "SHLIB_CXX20LD = $CXX -arch arm64 -isysroot $SDK -mmacosx-version-min=11.0"
+          } > ~/.R/Makevars
+          cat ~/.R/Makevars
+
+      - uses: r-lib/actions/check-r-package@v2
+        with:
+          upload-snapshots: true
+          build_args: 'c("--no-manual","--compact-vignettes=gs+qpdf")'
+          error-on: '"error"'
+
+      # The compiler and the SDK really used, for the record.
+      - name: Show the installation log
+        if: always()
+        run: find check -name '00install.out' -exec cat {} +
