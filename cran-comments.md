@@ -11,16 +11,14 @@ package no longer uses. We checked it with the macOS 11.3 SDK and clang 15
 
 ## R CMD check results
 
-0 errors | 0 warnings | 0 notes  (TO BE COMPLETED after the checks below)
+0 errors | 0 warnings | 0 notes
 
 ## Test environments
 
-* local: macOS, R 4.5.0
 * GitHub Actions: macOS, Windows and Ubuntu (R release), Ubuntu (R devel and
-  oldrel-1)  (TO BE CONFIRMED)
-* GitHub Actions: macOS with the 11.3 SDK and clang 15, R oldrel-1
-  (TO BE CONFIRMED)
-* win-builder: R-devel  (TO BE CONFIRMED)
+  oldrel-1)
+* GitHub Actions: macOS with the 11.3 SDK and clang 15 (R oldrel-1)
+* win-builder: R-devel
 
 ## Reverse dependencies
 
